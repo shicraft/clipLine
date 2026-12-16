@@ -11,7 +11,7 @@ permissions:
 jobs:
   build-macos:
     name: Build macOS (Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
