@@ -1,0 +1,339 @@
+import AppKit
+import Combine
+import Foundation
+import UserNotifications
+
+/// 管理用户级 LaunchAgent 开机自启（无需公证签名即可稳定生效）
+enum LaunchAtLoginManager {
+    private static let label = "com.local.clipline"
+
+    private static var plistURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(label).plist")
+    }
+
+    static var isEnabled: Bool {
+        FileManager.default.fileExists(atPath: plistURL.path)
+    }
+
+    static func setEnabled(_ enabled: Bool) {
+        if enabled {
+            let appPath = Bundle.main.bundleURL.pathExtension == "app"
+                ? Bundle.main.bundlePath
+                : "/Applications/ClipLine.app"
+            let dict: [String: Any] = [
+                "Label": label,
+                "ProgramArguments": ["/usr/bin/open", "-a", appPath],
+                "RunAtLoad": true,
+                "KeepAlive": false
+            ]
+            try? FileManager.default.createDirectory(
+                at: plistURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            if let data = try? PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0) {
+                try? data.write(to: plistURL, options: .atomic)
+            }
+        } else {
+            try? FileManager.default.removeItem(at: plistURL)
+        }
+    }
+}
+
+/// 应用代理：管理菜单栏图标、开机自启、顶边热区设置、指定显示器、系统通知与悬浮面板
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
+    private var statusItem: NSStatusItem!
+    private var store: TaskStore!
+    private var panelController: FloatingPanelController!
+    private var cancellables = Set<AnyCancellable>()
+    private var launchAtLoginMenuItem: NSMenuItem?
+    private var hoverModeMenuItems: [TopHoverMode: NSMenuItem] = [:]
+    private var displaySubmenu: NSMenu?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        setupMainMenu()
+
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            let center = UNUserNotificationCenter.current()
+            center.delegate = self
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        }
+
+        store = TaskStore()
+        panelController = FloatingPanelController(store: store)
+        setupStatusItem()
+
+        store.$items
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateStatusButtonTitle()
+            }
+            .store(in: &cancellables)
+    }
+
+    /// 补齐标准编辑菜单，使所有输入框支持原生 ⌘C / ⌘V / ⌘X / ⌘A / ⌘Z
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func setupStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        updateStatusButtonTitle()
+
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "显示 / 新建任务 (⌃⌥N)", action: #selector(toggleBar), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "搜索便签 (⌘F)", action: #selector(openSearch), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "切换钉住常驻 / 自动隐藏", action: #selector(togglePin), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "查看已完成历史", action: #selector(openHistory), keyEquivalent: ""))
+        menu.addItem(.separator())
+
+        // 顶边悬停热区子菜单（避免与 Tendedero 冲突）
+        let hoverMenu = NSMenu()
+        for mode in TopHoverMode.allCases {
+            let item = NSMenuItem(title: mode.label, action: #selector(selectHoverMode(_:)), keyEquivalent: "")
+            item.representedObject = mode.rawValue
+            item.target = self
+            item.state = (store.topHoverMode == mode) ? .on : .off
+            hoverMenu.addItem(item)
+            hoverModeMenuItems[mode] = item
+        }
+        let hoverParent = NSMenuItem(title: "顶边悬停触发区域", action: nil, keyEquivalent: "")
+        hoverParent.submenu = hoverMenu
+        menu.addItem(hoverParent)
+
+        // 指定显示器子菜单（每次展开时动态刷新当前连接的屏幕）
+        let displayMenu = NSMenu()
+        displayMenu.delegate = self
+        let displayParent = NSMenuItem(title: "显示屏幕", action: nil, keyEquivalent: "")
+        displayParent.submenu = displayMenu
+        menu.addItem(displayParent)
+        displaySubmenu = displayMenu
+
+        // 开机自启开关
+        let loginItem = NSMenuItem(title: "开机自启", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        loginItem.state = LaunchAtLoginManager.isEnabled ? .on : .off
+        menu.addItem(loginItem)
+        launchAtLoginMenuItem = loginItem
+
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "退出 ClipLine", action: #selector(quitApp), keyEquivalent: "q"))
+
+        for item in menu.items where item.submenu == nil {
+            item.target = self
+        }
+        statusItem.menu = menu
+    }
+
+    private func updateStatusButtonTitle() {
+        guard let button = statusItem?.button else { return }
+        let count = store.allActiveCount
+        if let symbol = NSImage(systemSymbolName: "paperclip", accessibilityDescription: "ClipLine") {
+            symbol.isTemplate = true
+            button.image = symbol
+        }
+        button.title = count > 0 ? " \(count)" : ""
+    }
+
+    @objc private func toggleBar() {
+        panelController.togglePanelFromHotKey()
+    }
+
+    @objc private func openSearch() {
+        panelController.showPanel(activate: true)
+        store.isSearching = true
+    }
+
+    @objc private func togglePin() {
+        store.isPinned.toggle()
+        if store.isPinned {
+            panelController.showPanel(activate: false)
+        } else {
+            panelController.hidePanel(force: true)
+        }
+    }
+
+    @objc private func openHistory() {
+        store.showingHistory = true
+        panelController.showPanel(activate: true)
+    }
+
+    @objc private func selectHoverMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = TopHoverMode(rawValue: raw) else { return }
+        store.topHoverMode = mode
+        for (m, item) in hoverModeMenuItems {
+            item.state = (m == mode) ? .on : .off
+        }
+        store.showToast("已切换：\(mode.label)")
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        let next = !LaunchAtLoginManager.isEnabled
+        LaunchAtLoginManager.setEnabled(next)
+        launchAtLoginMenuItem?.state = LaunchAtLoginManager.isEnabled ? .on : .off
+        store.showToast(next ? "已开启开机自启" : "已关闭开机自启")
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === displaySubmenu else { return }
+        menu.removeAllItems()
+
+        let followItem = NSMenuItem(title: "跟随鼠标所在屏幕（默认）", action: #selector(selectDisplay(_:)), keyEquivalent: "")
+        followItem.target = self
+        followItem.representedObject = nil
+        followItem.state = (store.preferredDisplayID == nil) ? .on : .off
+        menu.addItem(followItem)
+
+        let displays = TaskStore.availableDisplays()
+        guard !displays.isEmpty else { return }
+        menu.addItem(.separator())
+
+        let activeIdx = TaskStore.resolvePreferredDisplayIndex(
+            preferredID: store.preferredDisplayID,
+            preferredName: store.preferredDisplayName,
+            displays: displays
+        )
+        for (idx, display) in displays.enumerated() {
+            let item = NSMenuItem(title: display.label, action: #selector(selectDisplay(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = display
+            item.state = (activeIdx == idx) ? .on : .off
+            menu.addItem(item)
+        }
+    }
+
+    @objc private func selectDisplay(_ sender: NSMenuItem) {
+        if let display = sender.representedObject as? DisplayOption {
+            store.selectDisplay(id: display.id, name: display.name)
+        } else {
+            store.selectDisplay(id: nil, name: nil)
+        }
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+}
+
+/// 轻量自检：验证任务增改查、拖拽排序、子清单、搜索、精确时间点提醒与持久化
+@MainActor
+func runSelfTests() {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ClipLineSelfTest-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = TaskStore(storageDirectory: tempDir, enableTimer: false)
+    guard let t1 = store.addTask(title: "  登录需求  ", body: "修复首页弹窗", priority: .normal, reminderMinutes: 15),
+          let t2 = store.addTask(title: "支付联调", body: "确认回调签名") else {
+        fatalError("addTask failed")
+    }
+    assert(t1.title == "登录需求")
+    assert(store.activeItems.map(\.id) == [t1.id, t2.id])
+
+    // 新建模板默认子步骤验证（需求：设计评审/开发/代码评审；事项：空）
+    assert(TaskTemplate.requirement.defaultChecklist.map(\.text) == ["设计评审", "开发", "代码评审"])
+    assert(TaskTemplate.matter.defaultChecklist.isEmpty)
+
+    // 拖拽排序验证：将 t2 移到 t1 前面
+    store.moveActiveTask(fromID: t2.id, toID: t1.id)
+    assert(store.activeItems.map(\.id) == [t2.id, t1.id])
+
+    // 子清单增删改与单步/总体进度百分比验证
+    store.addChecklistItem(taskID: t1.id, text: "改接口")
+    store.addChecklistItem(taskID: t1.id, text: "提测")
+    assert(store.item(for: t1.id)?.checklistProgressPercent == 0)
+    let stepID = store.item(for: t1.id)!.checklist[0].id
+    let step2ID = store.item(for: t1.id)!.checklist[1].id
+    store.toggleChecklistItem(taskID: t1.id, stepID: stepID)
+    assert(store.item(for: t1.id)?.checklistProgressPercent == 50)
+    assert(store.item(for: t1.id)?.checklistProgressText == "1/2 · 50%")
+    // 单步设置 40% 后，总进度应为 (100 + 40) / 200 = 70%
+    store.setChecklistItemProgress(taskID: t1.id, stepID: step2ID, progress: 40)
+    assert(store.item(for: t1.id)?.checklist[1].progress == 40)
+    assert(store.item(for: t1.id)?.checklist[1].isDone == false)
+    assert(store.item(for: t1.id)?.checklistProgressPercent == 70)
+    assert(store.item(for: t1.id)?.checklistProgressText == "1/2 · 70%")
+    // 子步骤拖拽排序验证：将 step2 移到 step1 前面
+    store.moveChecklistItem(taskID: t1.id, fromID: step2ID, toID: stepID)
+    assert(store.item(for: t1.id)?.checklist.map(\.id) == [step2ID, stepID])
+
+    // 搜索过滤（支持标题、正文、子清单）
+    store.searchQuery = "提测"
+    assert(store.activeItems.map(\.id) == [t1.id])
+    store.searchQuery = ""
+
+    // 指定具体时间点提醒验证
+    let exact = Date().addingTimeInterval(2 * 86400)
+    store.setReminder(id: t1.id, exactDate: exact)
+    assert(store.item(for: t1.id)?.reminderText(now: Date()) == "剩 2天")
+
+    // 完成与恢复（含精确到秒的创建/完成时间）
+    assert(t1.createdTimeText.count == 14)
+    assert(t1.createdFullTimeText.count == 19)
+    store.completeTask(id: t1.id)
+    assert(store.completedItems.first?.completedTimeText?.count == 14)
+    store.restoreTask(id: t1.id)
+
+    // 持久化重载验证
+    let reloaded = TaskStore(storageDirectory: tempDir, enableTimer: false)
+    assert(reloaded.activeItems.count == 2)
+    assert(reloaded.item(for: t1.id)?.checklist.map(\.id) == [step2ID, stepID])
+
+    // 指定显示器匹配逻辑验证（精确 ID、同名兜底、断开降级、跟随鼠标）
+    let mockDisplays = [
+        DisplayOption(id: 101, name: "Built-in Retina Display", isPrimary: true, width: 1512, height: 982),
+        DisplayOption(id: 202, name: "DELL U2720Q", isPrimary: false, width: 2560, height: 1440)
+    ]
+    assert(TaskStore.resolvePreferredDisplayIndex(preferredID: nil, preferredName: nil, displays: mockDisplays) == nil)
+    assert(TaskStore.resolvePreferredDisplayIndex(preferredID: 202, preferredName: "DELL U2720Q", displays: mockDisplays) == 1)
+    assert(TaskStore.resolvePreferredDisplayIndex(preferredID: 999, preferredName: "DELL U2720Q", displays: mockDisplays) == 1)
+    assert(TaskStore.resolvePreferredDisplayIndex(preferredID: 999, preferredName: "Disconnected", displays: mockDisplays) == nil)
+
+    // 单行 / 换行面板高度计算验证（注意：测试完毕后还原 UserDefaults）
+    let savedWrap = UserDefaults.standard.bool(forKey: "ClipLine.isWrapMode")
+    defer { UserDefaults.standard.set(savedWrap, forKey: "ClipLine.isWrapMode") }
+    store.isWrapMode = false
+    assert(store.effectivePanelHeight(forScreenWidth: 500, maxVisibleHeight: 900) == store.panelHeight)
+    store.isWrapMode = true
+    let twoRowHeight = store.effectivePanelHeight(forScreenWidth: 400, maxVisibleHeight: 900)
+    assert(twoRowHeight > store.panelHeight)
+    assert(twoRowHeight <= floor(900 * 0.78))
+
+    print("ClipLine self-tests passed!")
+}
+
+// MARK: - 入口
+if CommandLine.arguments.contains("--self-test") {
+    MainActor.assumeIsolated {
+        runSelfTests()
+    }
+    exit(0)
+}
+
+let app = NSApplication.shared
+let delegate = MainActor.assumeIsolated { AppDelegate() }
+app.delegate = delegate
+app.run()

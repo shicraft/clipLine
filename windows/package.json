@@ -1,0 +1,50 @@
+{
+  "name": "clipline-windows",
+  "version": "1.0.0",
+  "author": "ClipLine",
+  "description": "ClipLine — 顶部木夹子临时任务悬浮便签栏（Windows 版）",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/self-test.js",
+    "build:icon": "node scripts/generate-icons.js",
+    "build:win": "electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "com.local.clipline",
+    "productName": "ClipLine",
+    "asar": true,
+    "asarUnpack": [
+      "assets/**"
+    ],
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "afterPack": "scripts/after-pack.js",
+    "win": {
+      "icon": "assets/icon.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "ClipLine-${version}-win-x64.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^25.1.8",
+    "resedit": "^2.0.1"
+  }
+}

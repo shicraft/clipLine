@@ -1,0 +1,82 @@
+// 预加载脚本：通过 contextBridge 安全暴露受限 IPC 接口给渲染进程
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+// 向窗口挂载统一业务桥接对象 window.clipline
+contextBridge.exposeInMainWorld('clipline', {
+  // MARK: - 初始化状态与事件监听
+  getState: () => ipcRenderer.invoke('clipline:get-state'),
+  onStateUpdate: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('clipline:state-updated', listener);
+    return () => ipcRenderer.removeListener('clipline:state-updated', listener);
+  },
+  onBarCommand: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('clipline:bar-command', listener);
+    return () => ipcRenderer.removeListener('clipline:bar-command', listener);
+  },
+  onDetailToast: (callback) => {
+    const listener = (_event, message) => callback(message);
+    ipcRenderer.on('clipline:detail-toast', listener);
+    return () => ipcRenderer.removeListener('clipline:detail-toast', listener);
+  },
+
+  // MARK: - 任务便签 CRUD 与拖拽排序
+  addTask: (payload) => ipcRenderer.invoke('clipline:add-task', payload),
+  updateTask: (id, title, body) => ipcRenderer.invoke('clipline:update-task', { id, title, body }),
+  moveActiveTask: (fromID, toID) => ipcRenderer.invoke('clipline:move-active-task', { fromID, toID }),
+  cyclePriority: (id) => ipcRenderer.invoke('clipline:cycle-priority', id),
+  completeTask: (id) => ipcRenderer.invoke('clipline:complete-task', id),
+  restoreTask: (id) => ipcRenderer.invoke('clipline:restore-task', id),
+  deleteTask: (id) => ipcRenderer.invoke('clipline:delete-task', id),
+  clearCompleted: () => ipcRenderer.invoke('clipline:clear-completed'),
+
+  // MARK: - 子待办清单（Checklist）
+  addChecklistItem: (taskID, text) => ipcRenderer.invoke('clipline:add-checklist-item', { taskID, text }),
+  toggleChecklistItem: (taskID, stepID) => ipcRenderer.invoke('clipline:toggle-checklist-item', { taskID, stepID }),
+  setChecklistItemProgress: (taskID, stepID, progress) =>
+    ipcRenderer.invoke('clipline:set-checklist-progress', { taskID, stepID, progress }),
+  deleteChecklistItem: (taskID, stepID) => ipcRenderer.invoke('clipline:delete-checklist-item', { taskID, stepID }),
+
+  // MARK: - 提醒设置
+  setReminderMinutes: (id, minutesFromNow) =>
+    ipcRenderer.invoke('clipline:set-reminder-minutes', { id, minutesFromNow }),
+  setReminderDate: (id, isoDate) => ipcRenderer.invoke('clipline:set-reminder-date', { id, isoDate }),
+
+  // MARK: - 图片、剪贴板与文件拖放
+  readClipboardImage: () => ipcRenderer.invoke('clipline:read-clipboard-image'),
+  copyTaskImage: (taskID) => ipcRenderer.invoke('clipline:copy-task-image', taskID),
+  pickImageFromDisk: (taskID = null) => ipcRenderer.invoke('clipline:pick-image', taskID),
+  attachImageFromDataUrl: (taskID, dataUrl) =>
+    ipcRenderer.invoke('clipline:attach-image-data-url', { taskID, dataUrl }),
+  attachImageFromFilePath: (taskID, filePath) =>
+    ipcRenderer.invoke('clipline:attach-image-file', { taskID, filePath }),
+  removeImage: (taskID) => ipcRenderer.invoke('clipline:remove-image', taskID),
+  pasteFromClipboard: (context, taskID = null) =>
+    ipcRenderer.invoke('clipline:paste-clipboard', { context, taskID }),
+  handleDroppedFile: (filePath) => ipcRenderer.invoke('clipline:handle-dropped-file', filePath),
+  getFilePath: (file) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return '';
+    }
+  },
+
+  // MARK: - 悬浮栏与独立详情窗控制
+  setPinned: (pinned) => ipcRenderer.invoke('clipline:set-pinned', pinned),
+  setPanelHeight: (height) => ipcRenderer.invoke('clipline:set-panel-height', height),
+  selectDisplay: (id, name) => ipcRenderer.invoke('clipline:select-display', { id, name }),
+  setTopHoverMode: (mode) => ipcRenderer.invoke('clipline:set-top-hover-mode', mode),
+  setInteractionState: (state) => ipcRenderer.send('clipline:interaction-state', state),
+  setIgnoreMouseEvents: (ignore) => ipcRenderer.send('clipline:set-ignore-mouse', ignore),
+  activateBar: () => ipcRenderer.send('clipline:activate-bar'),
+  hideBar: (force = false) => ipcRenderer.send('clipline:hide-bar', force),
+  showToast: (message) => ipcRenderer.send('clipline:show-toast', message),
+
+  openNoteWindow: (taskID) => ipcRenderer.invoke('clipline:open-note-window', taskID),
+  detailSetAlwaysOnTop: (taskID, floating) =>
+    ipcRenderer.invoke('clipline:detail-set-floating', { taskID, floating }),
+  detailMinimize: (taskID) => ipcRenderer.send('clipline:detail-minimize', taskID),
+  detailClose: (taskID) => ipcRenderer.send('clipline:detail-close', taskID)
+});

@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ClipLine</title>
+    <link rel="stylesheet" href="./shared.css" />
+  </head>
+  <body class="bar-body">
+    <div id="barRoot" class="bar-root">
+      <div id="barStage" class="bar-stage">
+        <div class="bar-main-row">
+          <aside id="leftMenu" class="left-menu"></aside>
+          <div id="cardsScroll" class="cards-scroll">
+            <div id="cardsTrack" class="cards-track"></div>
+          </div>
+        </div>
+        <div id="resizeBar" class="resize-bar" title="上下拖动调整卡片大小">
+          <div class="resize-pill"></div>
+        </div>
+      </div>
+
+      <div id="popoverHost"></div>
+      <div id="toast" class="toast"></div>
+    </div>
+
+    <script src="./bar.js"></script>
+  </body>
+</html>

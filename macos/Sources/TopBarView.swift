@@ -1,0 +1,814 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+/// 极简 Tendedero 风格顶部悬浮栏：左侧竖排舒适菜单栏 + 一排干净木夹子卡片 + 底部极细缩放手柄
+struct TopBarView: View {
+    @ObservedObject var store: TaskStore
+    let onHide: () -> Void
+    let onRequestFocus: () -> Void
+
+    @State private var showComposerPopover = false
+    @State private var quickTemplate: TaskTemplate = .requirement
+    @State private var quickTitle = ""
+    @State private var quickBody = ""
+    @State private var quickImage: NSImage? = nil
+    @State private var quickPriority: TaskPriority = .normal
+    @State private var quickReminderMinutes: Int? = nil
+    @State private var quickReminderDate: Date? = nil
+    @State private var showQuickReminderEditor = false
+    @State private var quickReminderMode: ReminderPickerView.Mode = .countdown
+    @State private var quickCustomValue = "1"
+    @State private var quickCustomUnit: ReminderPickerView.Unit = .days
+    @State private var quickExactDate = Date().addingTimeInterval(3600)
+    @State private var isDropTargeted = false
+    @State private var isHoveringResize = false
+    @State private var dragStartHeight: CGFloat? = nil
+    @State private var dragStartRows: Int = 1
+    @State private var dragVisualOffsetX: CGFloat = 0
+    @State private var dragVisualOffsetY: CGFloat = 0
+    @State private var dragMovedSlots: Int = 0
+    @State private var dragMovedRows: Int = 0
+    @State private var wrapColumnCount: Int = 1
+    @FocusState private var isSearchFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 14) {
+                leftVerticalMenu
+                    .padding(.top, 10)
+
+                if store.isWrapMode {
+                    GeometryReader { geo in
+                        let availW = max(store.cardWidth, geo.size.width - 18)
+                        let cols = store.wrapColumns(forAvailableWidth: availW)
+                        let gridCols = Array(
+                            repeating: GridItem(.fixed(store.cardWidth), spacing: 14, alignment: .top),
+                            count: cols
+                        )
+                        ScrollView(.vertical, showsIndicators: false) {
+                            LazyVGrid(columns: gridCols, alignment: .leading, spacing: 12) {
+                                cardsContent(cols: cols)
+                            }
+                            .padding(.trailing, 18)
+                            .padding(.bottom, 10)
+                        }
+                        .onAppear { wrapColumnCount = cols }
+                        .onChange(of: cols) { _, newCols in wrapColumnCount = newCols }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 14) {
+                            cardsContent(cols: 1)
+                        }
+                        .padding(.trailing, 18)
+                        .padding(.bottom, 10)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.leading, 16)
+
+            Spacer(minLength: 0)
+
+            // 底部居中极细拖拽缩放手柄
+            bottomResizeBar
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Color.black.opacity(0.001))
+        .overlay(alignment: .bottom) {
+            if let toast = store.toastMessage {
+                Text(toast)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color(red: 0.12, green: 0.13, blue: 0.15).opacity(0.92)))
+                    .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.3), radius: 6, y: 3)
+                    .padding(.bottom, 18)
+                    .transition(.opacity)
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 0)
+                .stroke(isDropTargeted ? Color.accentColor.opacity(0.85) : .clear, lineWidth: 2)
+        )
+        .onDrop(of: [.fileURL, .image, .utf8PlainText], isTargeted: $isDropTargeted) { providers in
+            handleDrop(providers: providers)
+        }
+        .onChange(of: store.isQuickAdding) { _, adding in
+            if adding {
+                openComposer()
+            }
+        }
+        .onChange(of: store.isSearching) { _, searching in
+            if searching {
+                onRequestFocus()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    isSearchFocused = true
+                }
+            } else {
+                store.searchQuery = ""
+                isSearchFocused = false
+            }
+        }
+        .onChange(of: showComposerPopover) { _, shown in
+            store.activePopoverCount = max(0, store.activePopoverCount + (shown ? 1 : -1))
+            if !shown {
+                store.isQuickAdding = false
+            }
+        }
+    }
+
+    // MARK: - 左侧竖排舒适菜单栏（与卡片同色系哑光深灰，大字号大点击区）
+
+    private var leftVerticalMenu: some View {
+        VStack(spacing: 3) {
+            menuRow(
+                icon: "plus",
+                title: "新建",
+                active: showComposerPopover,
+                tint: .white
+            ) {
+                openComposer()
+            }
+            .popover(isPresented: $showComposerPopover, arrowEdge: .trailing) {
+                composerPopover
+            }
+
+            menuRow(
+                icon: store.isPinned ? "pin.fill" : "pin",
+                title: store.isPinned ? "已钉住" : "自动藏",
+                active: store.isPinned,
+                tint: Color(red: 0.96, green: 0.65, blue: 0.25)
+            ) {
+                store.isPinned.toggle()
+                store.showToast(store.isPinned ? "已钉住：常驻屏幕顶部" : "已取消钉住：移开自动隐藏")
+            }
+
+            menuRow(
+                icon: store.showingHistory ? "tray" : "clock.arrow.circlepath",
+                title: store.showingHistory ? "待办" : (store.allCompletedCount == 0 ? "历史" : "历史 \(store.allCompletedCount)"),
+                active: store.showingHistory,
+                tint: Color(red: 0.40, green: 0.82, blue: 0.94)
+            ) {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    store.showingHistory.toggle()
+                }
+            }
+
+            if store.showingHistory && store.allCompletedCount > 0 {
+                menuRow(
+                    icon: "trash",
+                    title: "清空",
+                    active: false,
+                    tint: Color(red: 0.94, green: 0.42, blue: 0.40)
+                ) {
+                    store.clearCompleted()
+                }
+            } else if store.isSearching {
+                HStack(spacing: 4) {
+                    TextField("搜索...", text: $store.searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundColor(.white)
+                        .focused($isSearchFocused)
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            store.isSearching = false
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundColor(.white.opacity(0.5))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.10)))
+            } else {
+                menuRow(
+                    icon: "magnifyingglass",
+                    title: "搜索",
+                    active: false,
+                    tint: .white
+                ) {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        store.isSearching = true
+                    }
+                }
+            }
+
+            menuRow(
+                icon: store.isWrapMode ? "square.grid.2x2" : "rectangle.split.3x1",
+                title: store.isWrapMode ? "换行" : "单行",
+                active: store.isWrapMode,
+                tint: Color(red: 0.68, green: 0.62, blue: 0.98)
+            ) {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    store.isWrapMode.toggle()
+                }
+                store.showToast(store.isWrapMode ? "已切换：超出屏幕自动换行" : "已切换：单行横向滚动")
+            }
+
+            displayPickerMenu
+        }
+        .padding(6)
+        .frame(width: store.isSearching ? 124 : 96, height: store.cardHeight)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(Color(red: 0.135, green: 0.145, blue: 0.168).opacity(0.96))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(Color.white.opacity(0.08), lineWidth: 0.6)
+        )
+        .shadow(color: .black.opacity(0.28), radius: 2, x: 0, y: 1)
+        .shadow(color: .black.opacity(0.34), radius: 11, x: 0, y: 6)
+        .animation(.easeOut(duration: 0.18), value: store.isSearching)
+    }
+
+    private func menuRow(
+        icon: String,
+        title: String,
+        active: Bool,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .frame(width: 16)
+                Text(title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(active ? tint : .white.opacity(0.84))
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(active ? tint.opacity(0.18) : Color.white.opacity(0.04))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 左侧快捷显示器切换菜单（不依赖顶部状态栏图标即可直接指定外接屏）
+    private var displayPickerMenu: some View {
+        let displays = TaskStore.availableDisplays()
+        let activeIdx = TaskStore.resolvePreferredDisplayIndex(
+            preferredID: store.preferredDisplayID,
+            preferredName: store.preferredDisplayName,
+            displays: displays
+        )
+        let isSpecified = store.preferredDisplayID != nil
+        let tint = Color(red: 0.56, green: 0.78, blue: 1.0)
+
+        return Menu {
+            Button {
+                store.selectDisplay(id: nil, name: nil)
+            } label: {
+                if !isSpecified {
+                    Label("跟随鼠标所在屏幕", systemImage: "checkmark")
+                } else {
+                    Text("跟随鼠标所在屏幕")
+                }
+            }
+
+            Divider()
+
+            ForEach(Array(displays.enumerated()), id: \.element.id) { idx, display in
+                Button {
+                    store.selectDisplay(id: display.id, name: display.name)
+                } label: {
+                    if activeIdx == idx {
+                        Label(display.label, systemImage: "checkmark")
+                    } else {
+                        Text(display.label)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "display")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 16)
+                Text("屏幕")
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(isSpecified ? tint : .white.opacity(0.84))
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isSpecified ? tint.opacity(0.18) : Color.white.opacity(0.04))
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .help(isSpecified ? "当前指定显示器：\(store.preferredDisplayName ?? "外接屏")（点击切换）" : "当前跟随鼠标所在屏幕（点击指定显示器）")
+    }
+
+    // MARK: - 底部居中极细缩放条
+
+    private var bottomResizeBar: some View {
+        HStack {
+            Spacer()
+            Capsule()
+                .fill(Color.white.opacity(isHoveringResize || store.isResizingBar ? 0.65 : 0.22))
+                .frame(width: isHoveringResize || store.isResizingBar ? 58 : 40, height: 4)
+                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                .animation(.easeOut(duration: 0.15), value: isHoveringResize)
+            Spacer()
+        }
+        .frame(height: 14)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHoveringResize = hovering
+            if hovering {
+                NSCursor.resizeUpDown.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartHeight == nil {
+                        dragStartHeight = store.panelHeight
+                        let displayed = max(1, store.showingHistory ? store.completedItems.count : store.activeItems.count)
+                        dragStartRows = store.isWrapMode ? max(1, (displayed + max(1, wrapColumnCount) - 1) / max(1, wrapColumnCount)) : 1
+                        store.isResizingBar = true
+                    }
+                    if let base = dragStartHeight {
+                        store.panelHeight = base + value.translation.height / CGFloat(dragStartRows)
+                    }
+                }
+                .onEnded { _ in
+                    dragStartHeight = nil
+                    dragStartRows = 1
+                    store.isResizingBar = false
+                }
+        )
+        .help("上下拖动调整卡片大小")
+    }
+
+    private func emptyCard(title: String, subtitle: String) -> some View {
+        ZStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.78))
+                Text(subtitle)
+                    .font(.system(size: 12))
+                    .foregroundColor(.white.opacity(0.42))
+                    .lineSpacing(3)
+                Spacer()
+            }
+            .padding(14)
+            .frame(width: store.cardWidth, height: store.cardHeight, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(Color(red: 0.135, green: 0.145, blue: 0.168).opacity(0.92))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(Color.white.opacity(0.08), lineWidth: 0.6)
+            )
+            .shadow(color: .black.opacity(0.32), radius: 10, x: 0, y: 6)
+            .padding(.top, 10)
+
+            ClothespinView(priority: .normal) {}
+        }
+    }
+
+    // MARK: - 独立新建便签浮层
+
+    private var composerPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Picker("", selection: $quickTemplate) {
+                    ForEach(TaskTemplate.allCases) { tpl in
+                        Text(tpl.rawValue).tag(tpl)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 116)
+
+                Text(quickTemplate == .requirement ? "设计评审 · 开发 · 代码评审" : "无默认子步骤")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 0)
+            }
+
+            TextField("便签标题（可选）", text: $quickTitle)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14.5, weight: .semibold))
+
+            Divider()
+
+            if let img = quickImage {
+                HStack(spacing: 8) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 56, height: 38)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    Text("已添加图片")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button("移除") {
+                        quickImage = nil
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                }
+            }
+
+            TextEditor(text: $quickBody)
+                .font(.system(size: 13))
+                .frame(height: 82)
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
+
+            HStack(spacing: 6) {
+                Button {
+                    quickPriority = quickPriority.next
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(quickPriority.clipColor)
+                            .frame(width: 7, height: 7)
+                        Text(quickPriority.label)
+                            .font(.system(size: 11))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    showQuickReminderEditor.toggle()
+                } label: {
+                    Label(quickReminderLabel, systemImage: "alarm")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Menu {
+                    Button("粘贴剪贴板图片") {
+                        if let img = store.clipboardImage() {
+                            quickImage = img
+                        } else {
+                            store.showToast("剪贴板里没有图片")
+                        }
+                    }
+                    Button("选择本地图片...") {
+                        store.pickImageFromDisk { img in
+                            quickImage = img
+                        }
+                    }
+                } label: {
+                    Label("图片", systemImage: "photo")
+                        .font(.system(size: 11))
+                }
+                .menuStyle(.borderedButton)
+                .controlSize(.small)
+
+                Spacer()
+
+                Button("挂上") {
+                    submitQuickTask()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!canSubmitQuick)
+            }
+
+            if showQuickReminderEditor {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("", selection: $quickReminderMode) {
+                        ForEach(ReminderPickerView.Mode.allCases) { m in
+                            Text(m.rawValue).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    if quickReminderMode == .countdown {
+                        HStack(spacing: 5) {
+                            ForEach([("15分", 15), ("1小时", 60), ("1天", 1440), ("3天", 4320)], id: \.1) { label, mins in
+                                Button(label) {
+                                    quickReminderMinutes = mins
+                                    quickReminderDate = nil
+                                    showQuickReminderEditor = false
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                            if quickReminderMinutes != nil || quickReminderDate != nil {
+                                Button("清除") {
+                                    quickReminderMinutes = nil
+                                    quickReminderDate = nil
+                                    showQuickReminderEditor = false
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            TextField("数值", text: $quickCustomValue)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 52)
+                            Picker("", selection: $quickCustomUnit) {
+                                ForEach(ReminderPickerView.Unit.allCases) { u in
+                                    Text(u.rawValue).tag(u)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 66)
+                            Button("确定") {
+                                if let v = Int(quickCustomValue.trimmingCharacters(in: .whitespaces)), v > 0 {
+                                    quickReminderMinutes = v * quickCustomUnit.multiplier
+                                    quickReminderDate = nil
+                                    showQuickReminderEditor = false
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                        }
+                    } else {
+                        DatePicker(
+                            "",
+                            selection: $quickExactDate,
+                            in: Date()...,
+                            displayedComponents: [.date, .hourAndMinute]
+                        )
+                        .labelsHidden()
+                        .datePickerStyle(.compact)
+
+                        HStack {
+                            Spacer()
+                            if quickReminderMinutes != nil || quickReminderDate != nil {
+                                Button("清除") {
+                                    quickReminderMinutes = nil
+                                    quickReminderDate = nil
+                                    showQuickReminderEditor = false
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                            Button("确定") {
+                                quickReminderDate = quickExactDate
+                                quickReminderMinutes = nil
+                                showQuickReminderEditor = false
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                        }
+                    }
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+            }
+        }
+        .padding(14)
+        .frame(width: 322)
+    }
+
+    // MARK: - Helpers
+
+    /// 卡片列表主体（复用给单行横向滚动与自动换行网格两种模式）
+    @ViewBuilder
+    private func cardsContent(cols: Int) -> some View {
+        if store.showingHistory {
+            if store.completedItems.isEmpty {
+                emptyCard(
+                    title: store.searchQuery.isEmpty ? "暂无已完成记录" : "未找到匹配的历史便签",
+                    subtitle: store.searchQuery.isEmpty ? "在卡片右上角点 ✓ 即可归档到这里" : "试试换个关键词"
+                )
+            } else {
+                ForEach(store.completedItems) { item in
+                    ClothespinCardView(store: store, item: item)
+                }
+            }
+        } else {
+            if store.activeItems.isEmpty {
+                emptyCard(
+                    title: store.searchQuery.isEmpty ? "还没有临时任务" : "未找到匹配的待办便签",
+                    subtitle: store.searchQuery.isEmpty ? "点左侧「+ 新建」或拖入图片挂上来" : "试试换个关键词"
+                )
+                .onTapGesture {
+                    if store.searchQuery.isEmpty { openComposer() }
+                }
+            } else {
+                ForEach(store.activeItems) { item in
+                    let isDragging = store.draggingTaskID == item.id
+                    ClothespinCardView(store: store, item: item)
+                        .zIndex(isDragging ? 20 : 0)
+                        .offset(
+                            x: isDragging ? dragVisualOffsetX : 0,
+                            y: isDragging ? (dragVisualOffsetY - 3) : 0
+                        )
+                        .gesture(cardReorderGesture(for: item, cols: cols))
+                }
+            }
+        }
+    }
+
+    /// 卡片拖拽排序手势（单行横向 + 换行二维网格换位，避免 macOS .onDrag 与点击/外图拖入冲突）
+    private func cardReorderGesture(for item: TaskItem, cols: Int) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .onChanged { value in
+                if store.draggingTaskID == nil {
+                    store.draggingTaskID = item.id
+                    dragMovedSlots = 0
+                    dragMovedRows = 0
+                }
+                guard store.draggingTaskID == item.id else { return }
+
+                let stepX = store.cardWidth + 14
+                let stepY = store.cardHeight + 22
+                var visualX = value.translation.width - CGFloat(dragMovedSlots) * stepX
+                var visualY = store.isWrapMode ? (value.translation.height - CGFloat(dragMovedRows) * stepY) : 0
+
+                while visualX > stepX * 0.52 {
+                    let ordered = store.activeItems
+                    guard let idx = ordered.firstIndex(where: { $0.id == item.id }),
+                          idx + 1 < ordered.count,
+                          (!store.isWrapMode || (idx % max(1, cols)) + 1 < max(1, cols)) else { break }
+                    let nextID = ordered[idx + 1].id
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                        store.moveActiveTask(fromID: item.id, toID: nextID)
+                    }
+                    dragMovedSlots += 1
+                    visualX -= stepX
+                }
+
+                while visualX < -stepX * 0.52 {
+                    let ordered = store.activeItems
+                    guard let idx = ordered.firstIndex(where: { $0.id == item.id }),
+                          idx - 1 >= 0,
+                          (!store.isWrapMode || (idx % max(1, cols)) > 0) else { break }
+                    let prevID = ordered[idx - 1].id
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                        store.moveActiveTask(fromID: item.id, toID: prevID)
+                    }
+                    dragMovedSlots -= 1
+                    visualX += stepX
+                }
+
+                if store.isWrapMode && cols > 0 {
+                    while visualY > stepY * 0.52 {
+                        let ordered = store.activeItems
+                        guard let idx = ordered.firstIndex(where: { $0.id == item.id }),
+                              idx + cols < ordered.count else { break }
+                        let downID = ordered[idx + cols].id
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                            store.moveActiveTask(fromID: item.id, toID: downID)
+                        }
+                        dragMovedRows += 1
+                        visualY -= stepY
+                    }
+
+                    while visualY < -stepY * 0.52 {
+                        let ordered = store.activeItems
+                        guard let idx = ordered.firstIndex(where: { $0.id == item.id }),
+                              idx - cols >= 0 else { break }
+                        let upID = ordered[idx - cols].id
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                            store.moveActiveTask(fromID: item.id, toID: upID)
+                        }
+                        dragMovedRows -= 1
+                        visualY += stepY
+                    }
+                }
+
+                dragVisualOffsetX = visualX
+                dragVisualOffsetY = visualY
+            }
+            .onEnded { _ in
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+                    dragVisualOffsetX = 0
+                    dragVisualOffsetY = 0
+                }
+                dragMovedSlots = 0
+                dragMovedRows = 0
+                store.draggingTaskID = nil
+            }
+    }
+
+    private func openComposer() {
+        onRequestFocus()
+        store.showingHistory = false
+        showComposerPopover = true
+    }
+
+    private var canSubmitQuick: Bool {
+        !quickTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !quickBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || quickImage != nil
+    }
+
+    private var quickReminderLabel: String {
+        if let date = quickReminderDate {
+            let f = DateFormatter()
+            f.dateFormat = "MM-dd HH:mm"
+            return f.string(from: date)
+        }
+        guard let m = quickReminderMinutes else { return "提醒" }
+        if m % 1440 == 0 { return "\(m / 1440)天" }
+        if m % 60 == 0 { return "\(m / 60)小时" }
+        return "\(m)分"
+    }
+
+    private func submitQuickTask() {
+        guard canSubmitQuick else { return }
+        store.addTask(
+            title: quickTitle,
+            body: quickBody,
+            image: quickImage,
+            priority: quickPriority,
+            checklist: quickTemplate.defaultChecklist,
+            reminderMinutes: quickReminderMinutes,
+            reminderDate: quickReminderDate
+        )
+        quickTemplate = .requirement
+        quickTitle = ""
+        quickBody = ""
+        quickImage = nil
+        quickPriority = .normal
+        quickReminderMinutes = nil
+        quickReminderDate = nil
+        showQuickReminderEditor = false
+        showComposerPopover = false
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        var handled = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                handled = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { data, _ in
+                    guard let urlData = data as? Data,
+                          let url = URL(dataRepresentation: urlData, relativeTo: nil) else { return }
+                    if let img = NSImage(contentsOf: url) {
+                        Task { @MainActor in
+                            store.addTask(title: url.deletingPathExtension().lastPathComponent, body: "", image: img)
+                            store.showToast("已挂上图片便签")
+                        }
+                    } else if let text = try? String(contentsOf: url, encoding: .utf8) {
+                        Task { @MainActor in
+                            store.addTask(title: url.deletingPathExtension().lastPathComponent, body: String(text.prefix(400)))
+                        }
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                handled = true
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let data, let img = NSImage(data: data) else { return }
+                    Task { @MainActor in
+                        store.addTask(title: "", body: "", image: img)
+                        store.showToast("已挂上截图便签")
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.utf8PlainText.identifier) {
+                handled = true
+                provider.loadItem(forTypeIdentifier: UTType.utf8PlainText.identifier, options: nil) { item, _ in
+                    let text: String?
+                    if let str = item as? String {
+                        text = str
+                    } else if let data = item as? Data {
+                        text = String(data: data, encoding: .utf8)
+                    } else {
+                        text = nil
+                    }
+                    if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        if UUID(uuidString: text) != nil { return }
+                        Task { @MainActor in
+                            store.addTask(title: "", body: text)
+                            store.showToast("已挂上文字便签")
+                        }
+                    }
+                }
+            }
+        }
+        return handled
+    }
+}

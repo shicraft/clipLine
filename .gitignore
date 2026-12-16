@@ -1,0 +1,14 @@
+# macOS
+.DS_Store
+macos/build/
+
+# Windows / Node
+windows/node_modules/
+windows/dist/
+windows/package-lock.json
+npm-debug.log*
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
