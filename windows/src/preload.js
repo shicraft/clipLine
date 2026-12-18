@@ -37,6 +37,9 @@ contextBridge.exposeInMainWorld('clipline', {
   setChecklistItemProgress: (taskID, stepID, progress) =>
     ipcRenderer.invoke('clipline:set-checklist-progress', { taskID, stepID, progress }),
   deleteChecklistItem: (taskID, stepID) => ipcRenderer.invoke('clipline:delete-checklist-item', { taskID, stepID }),
+  // 调整同一便签内子步骤顺序
+  moveChecklistItem: (taskID, fromID, toID) =>
+    ipcRenderer.invoke('clipline:move-checklist-item', { taskID, fromID, toID }),
 
   // MARK: - 提醒设置
   setReminderMinutes: (id, minutesFromNow) =>
@@ -65,6 +68,8 @@ contextBridge.exposeInMainWorld('clipline', {
 
   // MARK: - 悬浮栏与独立详情窗控制
   setPinned: (pinned) => ipcRenderer.invoke('clipline:set-pinned', pinned),
+  // 切换单行 / 超出屏幕自动换行模式
+  setWrapMode: (wrap) => ipcRenderer.invoke('clipline:set-wrap-mode', wrap),
   setPanelHeight: (height) => ipcRenderer.invoke('clipline:set-panel-height', height),
   selectDisplay: (id, name) => ipcRenderer.invoke('clipline:select-display', { id, name }),
   setTopHoverMode: (mode) => ipcRenderer.invoke('clipline:set-top-hover-mode', mode),

@@ -102,20 +102,24 @@ struct NoteDetailWindowView: View {
                         .help(isFloating ? "已置顶（点击取消置顶）" : "未置顶（点击保持置顶）")
                     }
                     .padding(.top, 2)
+                    .layoutPriority(2)
 
                     // 大号标题输入
                     TextField("无标题便签", text: $titleText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 20, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
+                        .frame(minWidth: 0, maxWidth: .infinity)
                         .onChange(of: titleText) { _, newVal in
                             guard loaded else { return }
                             store.updateTask(id: item.id, title: newVal, body: bodyText)
                         }
+                        .layoutPriority(2)
 
                     Rectangle()
                         .fill(Color.white.opacity(0.08))
                         .frame(height: 0.8)
+                        .layoutPriority(2)
 
                     // 图片区
                     if let img = store.loadImage(for: item) {
@@ -158,7 +162,7 @@ struct NoteDetailWindowView: View {
                                 .transition(.opacity)
                             }
                         }
-                        .frame(minHeight: 140)
+                        .frame(minHeight: 100)
                         .onHover { hovering in
                             withAnimation(.easeInOut(duration: 0.15)) {
                                 isHoveringImage = hovering
@@ -186,10 +190,11 @@ struct NoteDetailWindowView: View {
                                 store.updateTask(id: item.id, title: titleText, body: newVal)
                             }
                     }
-                    .frame(minHeight: store.loadImage(for: item) == nil ? 72 : 56)
+                    .frame(minHeight: store.loadImage(for: item) == nil ? 52 : 44)
 
-                    // 极简子步骤清单（Checklist）
+                    // 极简子步骤清单（Checklist）：弹性高度，优先于正文区展开但不挤压顶部栏与底部按钮栏
                     checklistSection(for: item)
+                        .layoutPriority(1)
 
                     // 底部极简工具栏
                     HStack(spacing: 8) {
@@ -282,11 +287,12 @@ struct NoteDetailWindowView: View {
                         }
                     }
                     .padding(.top, 2)
+                    .layoutPriority(2)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 10)
                 .padding(.bottom, 16)
-                .frame(minWidth: 450, minHeight: 360)
+                .frame(minWidth: 380, maxWidth: .infinity, minHeight: 340, maxHeight: .infinity, alignment: .top)
                 .background(
                     ZStack {
                         VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
@@ -328,6 +334,7 @@ struct NoteDetailWindowView: View {
                 }
                 Spacer()
             }
+            .layoutPriority(2)
 
             if let ratio = item.checklistProgressRatio {
                 GeometryReader { geo in
@@ -340,13 +347,17 @@ struct NoteDetailWindowView: View {
                     }
                 }
                 .frame(height: 4)
+                .layoutPriority(2)
             }
 
             if !item.checklist.isEmpty {
-                // 按子步骤条数自适应展开高度（避免被上方正文区压缩只露 2 行），超出上限再滚动
+                // 按子步骤条数（含长文本折行估算）计算理想上限，使用弹性 maxHeight 确保窗口内永不挤掉顶部栏与底部按钮
                 let estimatedHeight = item.checklist.reduce(CGFloat(0)) { acc, step in
-                    acc + (step.progress > 0 && step.progress < 100 ? 31 : 23)
+                    let wrappedLines = max(1, (step.text.count + 20) / 21)
+                    let rowH = CGFloat(wrappedLines) * 18 + 6 + (step.progress > 0 && step.progress < 100 ? 8 : 0)
+                    return acc + rowH
                 } + CGFloat(max(0, item.checklist.count - 1)) * 5 + 4
+                let capHeight = min(estimatedHeight, 360)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(item.checklist) { step in
@@ -454,7 +465,8 @@ struct NoteDetailWindowView: View {
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(estimatedHeight, 240))
+                .frame(minHeight: 0, idealHeight: capHeight, maxHeight: capHeight)
+                .layoutPriority(1)
             }
 
             HStack(spacing: 6) {
@@ -475,6 +487,7 @@ struct NoteDetailWindowView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.06)))
+            .layoutPriority(2)
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.04)))
@@ -1007,12 +1020,15 @@ final class FloatingPanelController {
             return
         }
 
+        let targetVisible = targetScreen().visibleFrame
         let item = store.item(for: taskID)
         let hasImage = item?.imageFileName != nil
-        let checklistExtra = CGFloat(min(140, max(0, (item?.checklist.count ?? 0) - 2) * 24))
+        let checklistExtra = CGFloat(min(180, max(0, (item?.checklist.count ?? 0) - 2) * 28))
+        let desiredHeight = (hasImage ? 540 : 430) + checklistExtra
+        let clampedHeight = min(desiredHeight, floor(targetVisible.height * 0.82))
         let initialSize = hasImage
-            ? NSSize(width: 560, height: 540 + checklistExtra)
-            : NSSize(width: 470, height: 430 + checklistExtra)
+            ? NSSize(width: 560, height: clampedHeight)
+            : NSSize(width: 470, height: clampedHeight)
 
         let win = KeyablePanel(
             contentRect: NSRect(origin: .zero, size: initialSize),
@@ -1030,7 +1046,6 @@ final class FloatingPanelController {
         win.level = .floating
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         win.isReleasedWhenClosed = false
-        let targetVisible = targetScreen().visibleFrame
         win.setFrameOrigin(NSPoint(
             x: targetVisible.midX - initialSize.width / 2,
             y: targetVisible.midY - initialSize.height / 2

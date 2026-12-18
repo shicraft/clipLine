@@ -42,13 +42,15 @@ let barAnimationTimer = null;
 let isPopoverExpanded = false;
 let currentIgnoreMouse = false;
 
-// 渲染层同步过来的活跃交互标志（任意为 true 时阻止自动隐藏）
+// 渲染层同步过来的活跃交互标志与视图上下文（控制自动隐藏与换行高度计算）
 let interactionState = {
   isQuickAdding: false,
   activePopoverCount: 0,
   isResizingBar: false,
   isSearching: false,
-  isDragging: false
+  isDragging: false,
+  showingHistory: false,
+  searchQuery: ''
 };
 
 // 单实例锁：重复双击便携版 .exe 时直接唤出已有悬浮栏
@@ -152,10 +154,15 @@ function resolveTargetDisplay() {
 }
 
 /**
- * 计算悬浮栏当前实际窗口高度（有浮层打开时临时增高防止裁切）
+ * 计算悬浮栏当前实际窗口高度（换行模式按行数动态撑高，有浮层打开时临时增高防止裁切）
  */
-function getEffectiveBarHeight() {
-  const baseH = store.settings.panelHeight;
+function getEffectiveBarHeight(display = resolveTargetDisplay()) {
+  const wa = display.workArea;
+  const baseH = store.effectivePanelHeight(wa.width, wa.height, {
+    isSearching: interactionState.isSearching,
+    showingHistory: interactionState.showingHistory,
+    searchQuery: interactionState.searchQuery
+  });
   return isPopoverExpanded ? Math.max(baseH, POPOVER_EXPANDED_HEIGHT) : baseH;
 }
 
@@ -168,7 +175,7 @@ function getShownBarBounds(display) {
     x: Math.round(wa.x),
     y: Math.round(wa.y),
     width: Math.round(wa.width),
-    height: Math.round(getEffectiveBarHeight())
+    height: Math.round(getEffectiveBarHeight(display))
   };
 }
 
@@ -210,6 +217,10 @@ function broadcastState(snapshot = store.getSnapshot()) {
   };
 
   if (barWindow && !barWindow.isDestroyed()) {
+    // 换行模式下任务增删可能改变总行数，广播状态前先同步窗口高度
+    if (isBarVisible && store.settings.isWrapMode) {
+      syncBarFrameToTargetDisplay();
+    }
     barWindow.webContents.send('clipline:state-updated', payload);
   }
   for (const win of noteWindows.values()) {
@@ -469,11 +480,12 @@ function startTopHoverPolling() {
       }
     } else if (!store.settings.isPinned && !hasActiveInteraction()) {
       const b = barWindow.getBounds();
+      const currentH = getEffectiveBarHeight(display);
       const inSafeRect =
         mouse.x >= b.x - 16 &&
         mouse.x <= b.x + b.width + 16 &&
         mouse.y >= display.bounds.y - 4 &&
-        mouse.y <= display.workArea.y + store.settings.panelHeight + 26;
+        mouse.y <= display.workArea.y + currentH + 26;
 
       if (inSafeRect) {
         if (hoverHideTimeout) {
@@ -551,11 +563,12 @@ function openNoteWindow(taskID) {
   if (!item) return;
 
   const hasImage = Boolean(item.imageFileName);
-  // 子步骤较多时自动增高详情窗初始高度，便于完整展示全部子步骤清单
-  const checklistExtra = Math.min(140, Math.max(0, (item.checklist ? item.checklist.length : 0) - 2) * 24);
-  const width = hasImage ? 560 : 470;
-  const height = (hasImage ? 540 : 430) + checklistExtra;
   const target = resolveTargetDisplay().workArea;
+  // 子步骤较多时自动增高详情窗初始高度，并限制在屏幕可用高度 82% 以内防越界
+  const checklistExtra = Math.min(180, Math.max(0, (item.checklist ? item.checklist.length : 0) - 2) * 28);
+  const width = hasImage ? 560 : 470;
+  const desiredHeight = (hasImage ? 540 : 430) + checklistExtra;
+  const height = Math.min(desiredHeight, Math.floor(target.height * 0.82));
   const x = Math.round(target.x + (target.width - width) / 2);
   const y = Math.round(target.y + (target.height - height) / 2);
 
@@ -817,6 +830,10 @@ function registerIpcHandlers() {
   ipcMain.handle('clipline:delete-checklist-item', (_e, { taskID, stepID }) =>
     store.deleteChecklistItem(taskID, stepID)
   );
+  // 响应详情窗子步骤上下拖拽排序
+  ipcMain.handle('clipline:move-checklist-item', (_e, { taskID, fromID, toID }) =>
+    store.moveChecklistItem(taskID, fromID, toID)
+  );
 
   // 提醒时间操作
   ipcMain.handle('clipline:set-reminder-minutes', (_e, { id, minutesFromNow }) => {
@@ -974,6 +991,16 @@ function registerIpcHandlers() {
     return store.settings.isPinned;
   });
 
+  // 切换单行 / 超出屏幕自动换行模式并立即更新悬浮窗高度
+  ipcMain.handle('clipline:set-wrap-mode', (_e, wrap) => {
+    store.setWrapMode(wrap);
+    if (isBarVisible) {
+      syncBarFrameToTargetDisplay();
+    }
+    showToast(store.settings.isWrapMode ? '已切换：超出屏幕自动换行' : '已切换：单行横向滚动');
+    return store.settings.isWrapMode;
+  });
+
   ipcMain.handle('clipline:set-panel-height', (_e, height) => {
     const clamped = store.setPanelHeight(
       Math.min(Math.max(Number(height) || MIN_PANEL_HEIGHT, MIN_PANEL_HEIGHT), MAX_PANEL_HEIGHT)
@@ -998,11 +1025,16 @@ function registerIpcHandlers() {
     return true;
   });
 
-  // 渲染层交互态同步：控制浮层扩展高度、阻止自动隐藏与取消鼠标穿透
+  // 渲染层交互态同步：控制浮层扩展高度、换行视图高度、阻止自动隐藏与取消鼠标穿透
   ipcMain.on('clipline:interaction-state', (_e, nextState) => {
+    const prev = interactionState;
     interactionState = { ...interactionState, ...(nextState || {}) };
     const needExpand = Boolean(interactionState.activePopoverCount > 0 || interactionState.isQuickAdding);
-    if (needExpand !== isPopoverExpanded) {
+    const layoutContextChanged =
+      prev.isSearching !== interactionState.isSearching ||
+      prev.showingHistory !== interactionState.showingHistory ||
+      prev.searchQuery !== interactionState.searchQuery;
+    if (needExpand !== isPopoverExpanded || (store.settings.isWrapMode && layoutContextChanged)) {
       isPopoverExpanded = needExpand;
       if (isBarVisible) {
         syncBarFrameToTargetDisplay();

@@ -76,7 +76,7 @@ body.bar-body {
 .bar-stage {
   position: relative;
   width: 100%;
-  height: var(--panel-height);
+  height: var(--stage-height, var(--panel-height));
   display: flex;
   flex-direction: column;
   border: 2px solid transparent;
@@ -101,10 +101,10 @@ body.bar-body {
   margin-top: 10px;
   width: 96px;
   height: var(--card-height);
-  padding: 7px;
+  padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   flex-shrink: 0;
   border-radius: 13px;
   background: rgba(34, 37, 43, 0.96);
@@ -166,6 +166,11 @@ body.bar-body {
   color: #8fc7ff;
 }
 
+.menu-row.active-purple {
+  background: rgba(173, 158, 250, 0.18);
+  color: rgb(173, 158, 250);
+}
+
 .menu-row.danger {
   color: rgb(240, 107, 102);
 }
@@ -224,11 +229,25 @@ body.bar-body {
   display: none;
 }
 
+.cards-scroll.wrap-mode {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
 .cards-track {
   display: inline-flex;
   align-items: flex-start;
   gap: 14px;
   min-height: 100%;
+}
+
+.cards-track.wrap-mode {
+  display: grid;
+  grid-template-columns: repeat(var(--wrap-cols, 1), var(--card-width));
+  column-gap: 14px;
+  row-gap: 12px;
+  align-items: start;
+  min-height: 0;
 }
 
 /* ==================== 木夹子与卡片 ==================== */
@@ -251,7 +270,7 @@ body.bar-body {
 
 .card-wrap.dragging {
   transition: none;
-  transform: translate3d(var(--drag-x, 0px), -3px, 0) rotate(0deg) scale(1.04);
+  transform: translate3d(var(--drag-x, 0px), calc(var(--drag-y, 0px) - 3px), 0) rotate(0deg) scale(1.04);
   z-index: 25;
 }
 
@@ -929,6 +948,7 @@ body.detail-body {
   display: flex;
   flex-direction: column;
   height: 100%;
+  overflow: hidden;
   padding: 10px 20px 16px 20px;
   gap: 11px;
   border: 2px solid transparent;
@@ -943,6 +963,7 @@ body.detail-body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
   -webkit-app-region: drag;
   padding-top: 2px;
 }
@@ -1010,6 +1031,8 @@ body.detail-body {
 
 .detail-title-input {
   width: 100%;
+  min-width: 0;
+  flex-shrink: 0;
   background: transparent;
   border: none;
   outline: none;
@@ -1030,8 +1053,8 @@ body.detail-body {
 
 .detail-image-box {
   position: relative;
-  min-height: 130px;
-  max-height: 240px;
+  min-height: 96px;
+  max-height: 220px;
   border-radius: 12px;
   background: rgba(0, 0, 0, 0.28);
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -1039,7 +1062,7 @@ body.detail-body {
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  flex-shrink: 0;
+  flex: 0 1 auto;
 }
 
 .detail-image-box img {
@@ -1083,8 +1106,8 @@ body.detail-body {
 
 .detail-body-input {
   width: 100%;
-  flex: 1;
-  min-height: 68px;
+  flex: 1 1 56px;
+  min-height: 48px;
   resize: none;
   background: transparent;
   border: none;
@@ -1098,7 +1121,7 @@ body.detail-body {
   color: rgba(255, 255, 255, 0.28);
 }
 
-/* 子步骤清单区 */
+/* 子步骤清单区：弹性收缩防溢出，确保顶部栏与底部按钮栏始终可见 */
 .checklist-panel {
   padding: 10px;
   border-radius: 10px;
@@ -1106,13 +1129,16 @@ body.detail-body {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .checklist-head {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
   font-size: 11px;
   font-weight: 600;
   color: rgba(255, 255, 255, 0.52);
@@ -1130,6 +1156,7 @@ body.detail-body {
 .progress-track {
   width: 100%;
   height: 4px;
+  flex-shrink: 0;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
   overflow: hidden;
@@ -1147,7 +1174,9 @@ body.detail-body {
 }
 
 .checklist-items {
-  max-height: 240px;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 360px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1156,9 +1185,33 @@ body.detail-body {
 }
 
 .checklist-step {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 3px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: grab;
+  transition: background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.checklist-step.dragging {
+  cursor: grabbing;
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.34);
+  transform: translate3d(0, var(--step-drag-y, 0px), 0);
+  z-index: 12;
+}
+
+.step-grip {
+  color: rgba(255, 255, 255, 0.28);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.checklist-step.dragging .step-grip {
+  color: rgba(255, 255, 255, 0.72);
 }
 
 .checklist-step-row {
@@ -1202,7 +1255,7 @@ body.detail-body {
 
 .step-mini-track {
   height: 2.5px;
-  margin: 0 18px 0 21px;
+  margin: 0 18px 0 36px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.07);
   overflow: hidden;
@@ -1217,6 +1270,7 @@ body.detail-body {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
   padding: 5px 8px;
   border-radius: 7px;
   background: rgba(255, 255, 255, 0.06);

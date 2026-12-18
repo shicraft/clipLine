@@ -21,7 +21,9 @@
     circleHalf: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.4"/><path d="M8 2.2a5.8 5.8 0 0 0 0 11.6V2.2z" fill="currentColor"/></svg>',
     circleCheck: '<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.1l2 2.1 4-4.2" stroke="#181b21" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>',
     check: '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M3.2 8.2l3.1 3.2 6.5-6.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    save: '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M8 2.5v7.5m0 0l-2.8-2.8M8 10l2.8-2.8M3 12.8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    save: '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M8 2.5v7.5m0 0l-2.8-2.8M8 10l2.8-2.8M3 12.8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // 子步骤拖拽排序手柄图标
+    grip: '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M3 4.8h10M3 8h10M3 11.2h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>'
   };
 
   // 页面状态
@@ -39,6 +41,15 @@
       customValue: '1',
       customUnit: 1440,
       exactDateValue: ''
+    },
+    // 子步骤上下拖拽排序实时状态
+    stepDrag: {
+      active: false,
+      stepID: null,
+      startY: 0,
+      accumulatedShift: 0,
+      visualOffsetY: 0,
+      justDragged: false
     },
     toastTimer: null
   };
@@ -237,9 +248,13 @@
           : 'rgba(255, 255, 255, 0.45)';
         const pctClass = step.isDone ? 'done' : inProgress ? 'in-progress' : '';
 
+        const isDraggingStep = state.stepDrag.active && state.stepDrag.stepID === step.id;
+        const dragStyle = isDraggingStep ? `style="--step-drag-y:${state.stepDrag.visualOffsetY}px"` : '';
+
         return `
-          <div class="checklist-step">
+          <div class="checklist-step ${isDraggingStep ? 'dragging' : ''}" data-step-item="${step.id}" ${dragStyle}>
             <div class="checklist-step-row">
+              <span class="step-grip" title="上下拖动调整子步骤顺序">${ICONS.grip}</span>
               <button data-toggle-step="${step.id}" style="color:${iconColor};display:inline-flex">${icon}</button>
               <div class="checklist-step-text ${step.isDone ? 'done' : ''}">${escapeHtml(step.text)}</div>
               <button class="step-pct-btn ${pctClass}" data-open-step-pct="${step.id}" title="点击设置该子步骤完成百分比">${step.progress}%</button>
@@ -396,9 +411,101 @@
     }
   }
 
+  // ==================== 子步骤上下拖拽排序 ====================
+
+  // 暂存按下待触发拖拽的步骤信息（避免与勾选、调百分比、删除按钮冲突）
+  let pendingStepDrag = null;
+
+  rootEl.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !state.item) return;
+    if (e.target.closest('button, input, textarea')) return;
+    const stepEl = e.target.closest('[data-step-item]');
+    if (!stepEl) return;
+    pendingStepDrag = {
+      stepID: stepEl.dataset.stepItem,
+      startY: e.clientY
+    };
+  });
+
+  window.addEventListener('pointermove', async (e) => {
+    if (!pendingStepDrag && !state.stepDrag.active) return;
+
+    if (pendingStepDrag && !state.stepDrag.active) {
+      if (Math.abs(e.clientY - pendingStepDrag.startY) < 5) return;
+      state.stepDrag.active = true;
+      state.stepDrag.stepID = pendingStepDrag.stepID;
+      state.stepDrag.startY = pendingStepDrag.startY;
+      state.stepDrag.accumulatedShift = 0;
+      state.stepDrag.visualOffsetY = 0;
+    }
+
+    if (!state.stepDrag.active || !state.item) return;
+
+    const steps = state.item.checklist || [];
+    const curIdx = steps.findIndex((s) => s.id === state.stepDrag.stepID);
+    if (curIdx < 0) return;
+
+    let visualY = e.clientY - state.stepDrag.startY - state.stepDrag.accumulatedShift;
+
+    // 根据相邻步骤实际渲染高度作为换位阈值，兼容多行折行与进度条高度差异
+    const getNeighborHeight = (neighborID) => {
+      const el = rootEl.querySelector(`[data-step-item="${neighborID}"]`);
+      return (el ? el.getBoundingClientRect().height : 26) + 6;
+    };
+
+    if (curIdx + 1 < steps.length) {
+      const nextStep = steps[curIdx + 1];
+      const threshold = getNeighborHeight(nextStep.id);
+      if (visualY > threshold * 0.5) {
+        state.stepDrag.accumulatedShift += threshold;
+        visualY -= threshold;
+        state.stepDrag.visualOffsetY = visualY;
+        await window.clipline.moveChecklistItem(taskID, state.stepDrag.stepID, nextStep.id);
+        return;
+      }
+    }
+
+    if (curIdx - 1 >= 0) {
+      const prevStep = steps[curIdx - 1];
+      const threshold = getNeighborHeight(prevStep.id);
+      if (visualY < -threshold * 0.5) {
+        state.stepDrag.accumulatedShift -= threshold;
+        visualY += threshold;
+        state.stepDrag.visualOffsetY = visualY;
+        await window.clipline.moveChecklistItem(taskID, state.stepDrag.stepID, prevStep.id);
+        return;
+      }
+    }
+
+    state.stepDrag.visualOffsetY = visualY;
+    const draggingEl = rootEl.querySelector(`[data-step-item="${state.stepDrag.stepID}"]`);
+    if (draggingEl) {
+      draggingEl.classList.add('dragging');
+      draggingEl.style.setProperty('--step-drag-y', `${visualY}px`);
+    }
+  });
+
+  window.addEventListener('pointerup', () => {
+    pendingStepDrag = null;
+    if (!state.stepDrag.active) return;
+    state.stepDrag.active = false;
+    state.stepDrag.stepID = null;
+    state.stepDrag.accumulatedShift = 0;
+    state.stepDrag.visualOffsetY = 0;
+    state.stepDrag.justDragged = true;
+    setTimeout(() => {
+      state.stepDrag.justDragged = false;
+    }, 80);
+    render();
+  });
+
   // ==================== 按钮与弹窗事件委托 ====================
 
   rootEl.addEventListener('click', async (e) => {
+    if (state.stepDrag.justDragged) {
+      state.stepDrag.justDragged = false;
+      return;
+    }
     const toggleStepBtn = e.target.closest('[data-toggle-step]');
     if (toggleStepBtn) {
       await window.clipline.toggleChecklistItem(taskID, toggleStepBtn.dataset.toggleStep);

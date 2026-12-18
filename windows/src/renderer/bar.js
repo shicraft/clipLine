@@ -31,6 +31,10 @@
     search: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="7.2" cy="7.2" r="4.4" stroke="currentColor" stroke-width="1.5"/><path d="M10.6 10.6l2.8 2.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
     trash: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     display: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.8" width="12" height="8.2" rx="1.4" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 13.4h5M8 11v2.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
+    // 单行横向滚动图标（左侧布局切换）
+    singleRow: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="1.8" y="3.5" width="3.4" height="9" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="6.3" y="3.5" width="3.4" height="9" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="10.8" y="3.5" width="3.4" height="9" rx="1" stroke="currentColor" stroke-width="1.3"/></svg>',
+    // 自动换行网格图标（左侧布局切换）
+    wrapGrid: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1.1" stroke="currentColor" stroke-width="1.35"/><rect x="9" y="2.2" width="4.8" height="4.8" rx="1.1" stroke="currentColor" stroke-width="1.35"/><rect x="2.2" y="9" width="4.8" height="4.8" rx="1.1" stroke="currentColor" stroke-width="1.35"/><rect x="9" y="9" width="4.8" height="4.8" rx="1.1" stroke="currentColor" stroke-width="1.35"/></svg>',
     eye: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M1.8 8s2.2-3.6 6.2-3.6S14.2 8 14.2 8s-2.2 3.6-6.2 3.6S1.8 8 1.8 8z" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="1.7" fill="currentColor"/></svg>',
     bell: '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M8 2.3a3.6 3.6 0 0 0-3.6 3.6v2.5L3 10.7h10l-1.4-2.3V5.9A3.6 3.6 0 0 0 8 2.3zm-1.4 10a1.5 1.5 0 0 0 2.8 0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     check: '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M3.2 8.2l3.1 3.2 6.5-6.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -74,15 +78,20 @@
       customUnit: 1440,
       exactDateValue: ''
     },
-    // 横向拖拽排序状态
+    // 卡片拖拽排序状态（兼容单行横向与换行二维网格换位）
     drag: {
       active: false,
       taskID: null,
       startX: 0,
+      startY: 0,
       movedSlots: 0,
+      movedRows: 0,
       visualOffsetX: 0,
+      visualOffsetY: 0,
       justDragged: false
     },
+    // 当前换行模式下每行列数（由 applyLayoutVars 计算，供拖拽排序与缩放共用）
+    wrapCols: 1,
     isResizing: false,
     toastTimer: null
   };
@@ -126,7 +135,7 @@
   }
 
   /**
-   * 同步当前交互状态到主进程，用于控制浮层高度扩展与防止自动隐藏
+   * 同步当前交互状态与视图上下文到主进程，用于控制浮层高度扩展、换行高度计算与防止自动隐藏
    */
   function syncInteractionState() {
     window.clipline.setInteractionState({
@@ -134,18 +143,20 @@
       activePopoverCount: state.popover ? 1 : 0,
       isResizingBar: state.isResizing,
       isSearching: state.isSearching,
-      isDragging: state.drag.active
+      isDragging: state.drag.active,
+      showingHistory: state.showingHistory,
+      searchQuery: state.searchQuery
     });
   }
 
   /**
-   * 展示顶部栏底部轻提示（2 秒自动淡出）
+   * 展示顶部栏底部轻提示（2 秒自动淡出，换行模式下贴齐当前面板底部）
    */
   function showToast(message) {
     if (!message) return;
     toastEl.textContent = message;
-    const panelH = state.snapshot?.settings?.panelHeight || 204;
-    toastEl.style.top = `${Math.max(16, panelH - 42)}px`;
+    const stageH = barStageEl.offsetHeight || state.snapshot?.settings?.panelHeight || 204;
+    toastEl.style.top = `${Math.max(16, stageH - 42)}px`;
     toastEl.classList.add('visible');
     if (state.toastTimer) clearTimeout(state.toastTimer);
     state.toastTimer = setTimeout(() => {
@@ -214,14 +225,35 @@
   }
 
   /**
-   * 同步 CSS 布局变量（悬浮栏高度、卡片宽高）
+   * 同步 CSS 布局变量（悬浮栏高度、卡片宽高、换行模式列数与容器高度）
    */
   function applyLayoutVars() {
     if (!state.snapshot) return;
-    const { panelHeight, cardHeight, cardWidth } = state.snapshot.settings;
+    const { panelHeight, cardHeight, cardWidth, isWrapMode } = state.snapshot.settings;
     document.documentElement.style.setProperty('--panel-height', `${panelHeight}px`);
     document.documentElement.style.setProperty('--card-height', `${cardHeight}px`);
     document.documentElement.style.setProperty('--card-width', `${cardWidth}px`);
+
+    // 计算换行模式下的列数与舞台实际高度（与主进程 effectivePanelHeight 保持一致）
+    const menuWidth = state.isSearching ? 132 : 96;
+    const availW = Math.max(cardWidth, window.innerWidth - 16 - menuWidth - 14 - 18);
+    const cols = Math.max(1, Math.floor((availW + 14) / (cardWidth + 14)));
+    state.wrapCols = cols;
+    document.documentElement.style.setProperty('--wrap-cols', String(cols));
+
+    let stageHeight = panelHeight;
+    if (isWrapMode) {
+      const list = state.showingHistory ? getCompletedItems() : getActiveItems();
+      const rows = Math.ceil(Math.max(1, list.length) / cols);
+      if (rows > 1) {
+        const needed = rows * (cardHeight + 10) + (rows - 1) * 12 + 26;
+        const maxStage = Math.max(panelHeight, Math.floor((window.screen?.availHeight || 900) * 0.78));
+        stageHeight = Math.min(needed, maxStage);
+      }
+    }
+    document.documentElement.style.setProperty('--stage-height', `${stageHeight}px`);
+    cardsScrollEl.classList.toggle('wrap-mode', Boolean(isWrapMode));
+    cardsTrackEl.classList.toggle('wrap-mode', Boolean(isWrapMode));
   }
 
   /**
@@ -229,7 +261,7 @@
    */
   function renderLeftMenu() {
     if (!state.snapshot) return;
-    const { isPinned, preferredDisplayID, preferredDisplayName } = state.snapshot.settings;
+    const { isPinned, isWrapMode, preferredDisplayID, preferredDisplayName } = state.snapshot.settings;
     const completedCount = state.snapshot.allCompletedCount;
     const isComposerOpen = state.popover?.type === 'composer';
     const isDisplaySpecified = preferredDisplayID !== null && preferredDisplayID !== undefined;
@@ -280,6 +312,12 @@
         <span>${historyLabel}</span>
       </button>
       ${fourthBlock}
+      <button class="menu-row ${isWrapMode ? 'active-purple' : ''}" data-action="toggle-wrap" title="${
+      isWrapMode ? '当前超出屏幕自动换行（点击切回单行）' : '当前单行横向滚动（点击开启自动换行）'
+    }">
+        <span class="menu-icon">${isWrapMode ? ICONS.wrapGrid : ICONS.singleRow}</span>
+        <span>${isWrapMode ? '换行' : '单行'}</span>
+      </button>
       <button id="btnDisplayMenu" class="menu-row ${isDisplaySpecified ? 'active-blue' : ''}" data-action="open-display-menu" title="${
       isDisplaySpecified
         ? `当前指定显示器：${escapeHtml(preferredDisplayName || '外接屏')}（点击切换）`
@@ -295,6 +333,9 @@
     if (searchInput) {
       searchInput.addEventListener('input', (e) => {
         state.searchQuery = e.target.value;
+        // 换行模式下搜索词变化可能改变展示行数，需同步高度与主进程
+        syncInteractionState();
+        applyLayoutVars();
         renderCards();
       });
       if (document.activeElement !== searchInput) {
@@ -325,7 +366,9 @@
       .filter(Boolean)
       .join(' ');
 
-    const dragStyle = isDragging ? `--drag-x:${state.drag.visualOffsetX}px;` : '';
+    const dragStyle = isDragging
+      ? `--drag-x:${state.drag.visualOffsetX}px;--drag-y:${state.drag.visualOffsetY}px;`
+      : '';
     const wrapStyle = `--tilt:${item.tiltAngle || 0}deg;${dragStyle}`;
 
     // 右上角操作按钮组
@@ -915,19 +958,28 @@
       await window.clipline.setPinned(next);
     } else if (action === 'toggle-history') {
       state.showingHistory = !state.showingHistory;
+      // 切换待办/历史后同步换行高度与视图上下文
+      syncInteractionState();
+      applyLayoutVars();
       renderLeftMenu();
       renderCards();
+    } else if (action === 'toggle-wrap') {
+      // 切换单行横向滚动 / 超出屏幕自动换行
+      const nextWrap = !state.snapshot.settings.isWrapMode;
+      await window.clipline.setWrapMode(nextWrap);
     } else if (action === 'clear-completed') {
       await window.clipline.clearCompleted();
     } else if (action === 'open-search') {
       window.clipline.activateBar();
       state.isSearching = true;
       syncInteractionState();
+      applyLayoutVars();
       renderLeftMenu();
     } else if (action === 'close-search') {
       state.isSearching = false;
       state.searchQuery = '';
       syncInteractionState();
+      applyLayoutVars();
       renderLeftMenu();
       renderCards();
     } else if (action === 'open-display-menu') {
@@ -1187,7 +1239,7 @@
     }
   });
 
-  // ==================== 卡片横向拖拽排序 ====================
+  // ==================== 卡片拖拽排序（单行横向 + 换行二维网格） ====================
 
   let pendingDrag = null;
 
@@ -1199,6 +1251,7 @@
     pendingDrag = {
       taskID: wrap.dataset.taskWrap,
       startX: e.clientX,
+      startY: e.clientY,
       pointerId: e.pointerId
     };
   });
@@ -1206,42 +1259,76 @@
   window.addEventListener('pointermove', async (e) => {
     if (!pendingDrag && !state.drag.active) return;
 
+    const isWrap = Boolean(state.snapshot?.settings?.isWrapMode);
+
     if (pendingDrag && !state.drag.active) {
-      if (Math.abs(e.clientX - pendingDrag.startX) < 6) return;
+      const dx = Math.abs(e.clientX - pendingDrag.startX);
+      const dy = Math.abs(e.clientY - pendingDrag.startY);
+      if (isWrap ? Math.hypot(dx, dy) < 6 : dx < 6) return;
       state.drag.active = true;
       state.drag.taskID = pendingDrag.taskID;
       state.drag.startX = pendingDrag.startX;
+      state.drag.startY = pendingDrag.startY;
       state.drag.movedSlots = 0;
+      state.drag.movedRows = 0;
       state.drag.visualOffsetX = 0;
+      state.drag.visualOffsetY = 0;
       syncInteractionState();
     }
 
     if (!state.drag.active || !state.snapshot) return;
 
-    const step = state.snapshot.settings.cardWidth + 14;
-    let visual = e.clientX - state.drag.startX - state.drag.movedSlots * step;
+    const cols = Math.max(1, state.wrapCols);
+    const stepX = state.snapshot.settings.cardWidth + 14;
+    const stepY = state.snapshot.settings.cardHeight + 22;
+    let visualX = e.clientX - state.drag.startX - state.drag.movedSlots * stepX;
+    let visualY = isWrap ? e.clientY - state.drag.startY - state.drag.movedRows * stepY : 0;
 
     const ordered = getActiveItems();
     const curIdx = ordered.findIndex((it) => it.id === state.drag.taskID);
 
-    if (visual > step * 0.52 && curIdx >= 0 && curIdx + 1 < ordered.length) {
+    // 水平换位：换行模式下仅允许在同一行内左右换位，避免跨行视觉跳动
+    const canMoveRight = curIdx >= 0 && curIdx + 1 < ordered.length && (!isWrap || (curIdx % cols) + 1 < cols);
+    const canMoveLeft = curIdx > 0 && (!isWrap || curIdx % cols > 0);
+
+    if (visualX > stepX * 0.52 && canMoveRight) {
       const nextID = ordered[curIdx + 1].id;
       state.drag.movedSlots += 1;
-      visual -= step;
-      state.drag.visualOffsetX = visual;
+      visualX -= stepX;
+      state.drag.visualOffsetX = visualX;
+      state.drag.visualOffsetY = visualY;
       await window.clipline.moveActiveTask(state.drag.taskID, nextID);
-    } else if (visual < -step * 0.52 && curIdx > 0) {
+    } else if (visualX < -stepX * 0.52 && canMoveLeft) {
       const prevID = ordered[curIdx - 1].id;
       state.drag.movedSlots -= 1;
-      visual += step;
-      state.drag.visualOffsetX = visual;
+      visualX += stepX;
+      state.drag.visualOffsetX = visualX;
+      state.drag.visualOffsetY = visualY;
       await window.clipline.moveActiveTask(state.drag.taskID, prevID);
+    } else if (isWrap && visualY > stepY * 0.52 && curIdx >= 0 && curIdx + cols < ordered.length) {
+      // 换行模式下向下跨行换位
+      const downID = ordered[curIdx + cols].id;
+      state.drag.movedRows += 1;
+      visualY -= stepY;
+      state.drag.visualOffsetX = visualX;
+      state.drag.visualOffsetY = visualY;
+      await window.clipline.moveActiveTask(state.drag.taskID, downID);
+    } else if (isWrap && visualY < -stepY * 0.52 && curIdx - cols >= 0) {
+      // 换行模式下向上跨行换位
+      const upID = ordered[curIdx - cols].id;
+      state.drag.movedRows -= 1;
+      visualY += stepY;
+      state.drag.visualOffsetX = visualX;
+      state.drag.visualOffsetY = visualY;
+      await window.clipline.moveActiveTask(state.drag.taskID, upID);
     } else {
-      state.drag.visualOffsetX = visual;
+      state.drag.visualOffsetX = visualX;
+      state.drag.visualOffsetY = visualY;
       const draggingEl = cardsTrackEl.querySelector(`[data-task-wrap="${state.drag.taskID}"]`);
       if (draggingEl) {
         draggingEl.classList.add('dragging');
-        draggingEl.style.setProperty('--drag-x', `${visual}px`);
+        draggingEl.style.setProperty('--drag-x', `${visualX}px`);
+        draggingEl.style.setProperty('--drag-y', `${visualY}px`);
       }
     }
   });
@@ -1252,7 +1339,9 @@
     state.drag.active = false;
     state.drag.taskID = null;
     state.drag.movedSlots = 0;
+    state.drag.movedRows = 0;
     state.drag.visualOffsetX = 0;
+    state.drag.visualOffsetY = 0;
     state.drag.justDragged = true;
     setTimeout(() => {
       state.drag.justDragged = false;
@@ -1261,10 +1350,11 @@
     renderCards();
   });
 
-  // 鼠标滚轮直接横向滚动卡片列表（若光标位于可垂直滚动的子清单内，则优先垂直滚动子清单）
+  // 鼠标滚轮：单行模式将垂直滚轮转为横向滚动；换行模式保留原生垂直滚动
   cardsScrollEl.addEventListener(
     'wheel',
     (e) => {
+      if (state.snapshot?.settings?.isWrapMode) return;
       const checklistEl = e.target.closest('.card-checklist');
       if (checklistEl && checklistEl.scrollHeight > checklistEl.clientHeight) {
         return;
@@ -1281,6 +1371,8 @@
 
   let resizeStartY = 0;
   let resizeBaseHeight = 204;
+  // 换行模式下记录开始拖拽时的行数，使多行拖拽位移与卡片单行高度变化成等比
+  let resizeStartRows = 1;
 
   resizeBarEl.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !state.snapshot) return;
@@ -1288,19 +1380,26 @@
     state.isResizing = true;
     resizeStartY = e.screenY;
     resizeBaseHeight = state.snapshot.settings.panelHeight;
+    if (state.snapshot.settings.isWrapMode) {
+      const list = state.showingHistory ? getCompletedItems() : getActiveItems();
+      resizeStartRows = Math.max(1, Math.ceil(Math.max(1, list.length) / Math.max(1, state.wrapCols)));
+    } else {
+      resizeStartRows = 1;
+    }
     resizeBarEl.classList.add('resizing');
     syncInteractionState();
   });
 
   window.addEventListener('pointermove', (e) => {
     if (!state.isResizing) return;
-    const nextHeight = resizeBaseHeight + (e.screenY - resizeStartY);
+    const nextHeight = resizeBaseHeight + (e.screenY - resizeStartY) / resizeStartRows;
     window.clipline.setPanelHeight(nextHeight);
   });
 
   window.addEventListener('pointerup', () => {
     if (!state.isResizing) return;
     state.isResizing = false;
+    resizeStartRows = 1;
     resizeBarEl.classList.remove('resizing');
     syncInteractionState();
   });
@@ -1384,6 +1483,7 @@
         state.isSearching = false;
         state.searchQuery = '';
         syncInteractionState();
+        applyLayoutVars();
         renderLeftMenu();
         renderCards();
         return;
@@ -1398,6 +1498,7 @@
       e.preventDefault();
       state.isSearching = true;
       syncInteractionState();
+      applyLayoutVars();
       renderLeftMenu();
       return;
     }
@@ -1406,6 +1507,11 @@
       e.preventDefault();
       await window.clipline.pasteFromClipboard('bar');
     }
+  });
+
+  // 窗口宽度变化（如跨显示器切换）时重新计算换行模式列数与面板高度
+  window.addEventListener('resize', () => {
+    applyLayoutVars();
   });
 
   // ==================== 主进程状态与指令订阅 ====================
@@ -1422,9 +1528,12 @@
     } else if (command === 'open-search') {
       state.isSearching = true;
       syncInteractionState();
+      applyLayoutVars();
       renderLeftMenu();
     } else if (command === 'open-history') {
       state.showingHistory = true;
+      syncInteractionState();
+      applyLayoutVars();
       renderLeftMenu();
       renderCards();
     } else if (command === 'play-reminder-sound') {

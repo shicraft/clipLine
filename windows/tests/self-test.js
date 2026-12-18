@@ -82,6 +82,13 @@ function runSelfTests() {
     assert.strictEqual(getChecklistProgress(store.getItem(t1.id)).percent, 70);
     assert.strictEqual(getChecklistProgress(store.getItem(t1.id)).text, '1/2 · 70%');
 
+    // 验证子步骤拖拽排序：将 step2 移到 step1 前面
+    assert.strictEqual(store.moveChecklistItem(t1.id, step2.id, step1.id), true);
+    assert.deepStrictEqual(
+      store.getItem(t1.id).checklist.map((s) => s.id),
+      [step2.id, step1.id]
+    );
+
     // 4. 搜索过滤（支持标题、正文与子步骤）
     assert.deepStrictEqual(
       store.getActiveItems('提测').map((it) => it.id),
@@ -121,16 +128,29 @@ function runSelfTests() {
     store.removeImage(t1.id);
     assert.strictEqual(fs.existsSync(imgPath), false, '移除图片时应同步删除本地文件');
 
-    // 8. 持久化重载与设置恢复验证
+    // 8. 持久化重载与设置恢复验证（含单行/换行偏好与子步骤顺序）
     store.setPinned(true);
+    store.setWrapMode(true);
     store.setTopHoverMode('rightHalf');
     store.setPanelHeight(320);
     const reloaded = new TaskStore({ storageDirectory: tempDir, enableTimer: false });
     assert.strictEqual(reloaded.getActiveItems().length, 2);
-    assert.strictEqual(reloaded.getItem(t1.id).checklist.length, 2);
+    assert.deepStrictEqual(
+      reloaded.getItem(t1.id).checklist.map((s) => s.id),
+      [step2.id, step1.id]
+    );
     assert.strictEqual(reloaded.settings.isPinned, true);
+    assert.strictEqual(reloaded.settings.isWrapMode, true);
     assert.strictEqual(reloaded.settings.topHoverMode, 'rightHalf');
     assert.strictEqual(reloaded.settings.panelHeight, 320);
+
+    // 验证单行 / 换行模式下面板高度计算（窄屏 2 张卡片应撑高且不超过 78% 上限）
+    reloaded.setWrapMode(false);
+    assert.strictEqual(reloaded.effectivePanelHeight(500, 900), reloaded.settings.panelHeight);
+    reloaded.setWrapMode(true);
+    const wrappedH = reloaded.effectivePanelHeight(400, 900);
+    assert.ok(wrappedH > reloaded.settings.panelHeight, '换行模式多行时面板高度应大于单行高度');
+    assert.ok(wrappedH <= Math.floor(900 * 0.78), '换行模式面板高度不应超过屏幕可见高度 78%');
 
     // 9. 指定显示器匹配逻辑验证（精确 ID、同名兜底、断开降级、跟随鼠标）
     const mockDisplays = [

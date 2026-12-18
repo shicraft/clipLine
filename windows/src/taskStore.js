@@ -234,6 +234,8 @@ class TaskStore {
     this.items = [];
     this.settings = {
       isPinned: false,
+      // 单行/换行模式开关（false=单行横向滚动，true=超出屏幕自动换行）
+      isWrapMode: false,
       topHoverMode: 'full',
       preferredDisplayID: null,
       preferredDisplayName: null,
@@ -379,6 +381,46 @@ class TaskStore {
     this.settings.isPinned = Boolean(isPinned);
     this.saveSettings();
     this.emitChange();
+  }
+
+  /**
+   * 切换单行横向滚动 / 超出屏幕自动换行模式并持久化
+   */
+  setWrapMode(isWrapMode) {
+    this.settings.isWrapMode = Boolean(isWrapMode);
+    this.saveSettings();
+    this.emitChange();
+  }
+
+  /**
+   * 计算在给定卡片区可用宽度下每行可容纳的卡片列数（与 macOS 版公式一致）
+   */
+  wrapColumns(availableWidth) {
+    const cardHeight = Math.max(154, this.settings.panelHeight - 36);
+    const cardWidth = Math.min(310, Math.round(cardHeight * 1.08));
+    const spacing = 14;
+    return Math.max(1, Math.floor((availableWidth + spacing) / (cardWidth + spacing)));
+  }
+
+  /**
+   * 计算当前布局模式下的实际面板高度（单行固定 panelHeight；换行按行数撑高并限制在屏幕 78% 以内）
+   */
+  effectivePanelHeight(screenWidth, maxVisibleHeight, { isSearching = false, showingHistory = false, searchQuery = '' } = {}) {
+    if (!this.settings.isWrapMode) return this.settings.panelHeight;
+    const cardHeight = Math.max(154, this.settings.panelHeight - 36);
+    const cardWidth = Math.min(310, Math.round(cardHeight * 1.08));
+    const menuWidth = isSearching ? 132 : 96;
+    const availableWidth = Math.max(cardWidth, screenWidth - 16 - menuWidth - 14 - 18);
+    const cols = this.wrapColumns(availableWidth);
+    const list = showingHistory ? this.getCompletedItems(searchQuery) : this.getActiveItems(searchQuery);
+    const displayedCount = Math.max(1, list.length);
+    const rows = Math.ceil(displayedCount / cols);
+    if (rows <= 1) return this.settings.panelHeight;
+    const rowHeight = cardHeight + 10;
+    const rowSpacing = 12;
+    const needed = rows * rowHeight + (rows - 1) * rowSpacing + 26;
+    const cap = Math.max(this.settings.panelHeight, Math.floor(maxVisibleHeight * 0.78));
+    return Math.min(needed, cap);
   }
 
   /**
@@ -572,6 +614,24 @@ class TaskStore {
     const idx = this.items.findIndex((it) => it.id === taskID);
     if (idx < 0) return false;
     this.items[idx].checklist = this.items[idx].checklist.filter((s) => s.id !== stepID);
+    this.saveTasks();
+    this.emitChange();
+    return true;
+  }
+
+  /**
+   * 调整同一便签内子步骤的排列顺序并立即持久化（供详情窗上下拖拽排序调用）
+   */
+  moveChecklistItem(taskID, fromID, toID) {
+    if (!fromID || !toID || fromID === toID) return false;
+    const idx = this.items.findIndex((it) => it.id === taskID);
+    if (idx < 0) return false;
+    const list = this.items[idx].checklist;
+    const fromIdx = list.findIndex((s) => s.id === fromID);
+    const toIdx = list.findIndex((s) => s.id === toID);
+    if (fromIdx < 0 || toIdx < 0) return false;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
     this.saveTasks();
     this.emitChange();
     return true;
@@ -809,6 +869,8 @@ class TaskStore {
       const saved = JSON.parse(fs.readFileSync(this.settingsFilePath, 'utf8'));
       if (!saved || typeof saved !== 'object') return;
       this.settings.isPinned = Boolean(saved.isPinned);
+      // 恢复单行/换行偏好设置
+      this.settings.isWrapMode = Boolean(saved.isWrapMode);
       if (TOP_HOVER_MODES.some((m) => m.value === saved.topHoverMode)) {
         this.settings.topHoverMode = saved.topHoverMode;
       }
