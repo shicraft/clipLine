@@ -13,6 +13,11 @@
   "build": {
     "appId": "com.local.clipline",
     "productName": "ClipLine",
+    "compression": "maximum",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
     "asar": true,
     "asarUnpack": [
       "assets/**"

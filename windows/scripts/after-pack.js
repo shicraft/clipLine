@@ -8,6 +8,17 @@ const path = require('path');
 exports.default = async function afterPack(context) {
   if (context.electronPlatformName !== 'win32') return;
 
+  // 裁剪未使用的 Chromium 多语言包（仅保留简体中文与英文，减少约 40MB 解压体积）
+  const localesDir = path.join(context.appOutDir, 'locales');
+  if (fs.existsSync(localesDir)) {
+    const keepLocales = new Set(['zh-CN.pak', 'en-US.pak']);
+    for (const file of fs.readdirSync(localesDir)) {
+      if (!keepLocales.has(file)) {
+        fs.rmSync(path.join(localesDir, file), { force: true });
+      }
+    }
+  }
+
   const exePath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.exe`);
   const icoPath = path.resolve(__dirname, '..', 'assets', 'icon.ico');
   if (!fs.existsSync(exePath) || !fs.existsSync(icoPath)) {
