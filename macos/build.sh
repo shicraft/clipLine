@@ -11,23 +11,41 @@ RES_DIR="$CONTENTS/Resources"
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RES_DIR"
 
-echo "==> Compiling Swift sources..."
-swiftc \
-  -O \
-  -target "$(uname -m)-apple-macosx14.0" \
-  -framework AppKit \
-  -framework SwiftUI \
-  -framework Carbon \
-  -framework UserNotifications \
-  -framework UniformTypeIdentifiers \
-  "$ROOT_DIR/Sources/TaskModels.swift" \
-  "$ROOT_DIR/Sources/TaskStore.swift" \
-  "$ROOT_DIR/Sources/ClothespinCardView.swift" \
-  "$ROOT_DIR/Sources/TopBarView.swift" \
-  "$ROOT_DIR/Sources/FloatingPanelController.swift" \
-  "$ROOT_DIR/Sources/UpdateManager.swift" \
-  "$ROOT_DIR/Sources/main.swift" \
-  -o "$MACOS_DIR/$APP_NAME"
+SWIFT_FILES=(
+  "$ROOT_DIR/Sources/TaskModels.swift"
+  "$ROOT_DIR/Sources/TaskStore.swift"
+  "$ROOT_DIR/Sources/ClothespinCardView.swift"
+  "$ROOT_DIR/Sources/TopBarView.swift"
+  "$ROOT_DIR/Sources/FloatingPanelController.swift"
+  "$ROOT_DIR/Sources/UpdateManager.swift"
+  "$ROOT_DIR/Sources/main.swift"
+)
+
+compile_arch() {
+  local arch="$1"
+  local out="$2"
+  swiftc \
+    -O \
+    -target "${arch}-apple-macosx14.0" \
+    -framework AppKit \
+    -framework SwiftUI \
+    -framework Carbon \
+    -framework UserNotifications \
+    -framework UniformTypeIdentifiers \
+    "${SWIFT_FILES[@]}" \
+    -o "$out"
+}
+
+if [ "${BUILD_UNIVERSAL:-0}" = "1" ]; then
+  echo "==> Compiling Universal Swift binary (arm64 + x86_64)..."
+  compile_arch "arm64" "$MACOS_DIR/${APP_NAME}-arm64"
+  compile_arch "x86_64" "$MACOS_DIR/${APP_NAME}-x86_64"
+  lipo -create "$MACOS_DIR/${APP_NAME}-arm64" "$MACOS_DIR/${APP_NAME}-x86_64" -output "$MACOS_DIR/$APP_NAME"
+  rm -f "$MACOS_DIR/${APP_NAME}-arm64" "$MACOS_DIR/${APP_NAME}-x86_64"
+else
+  echo "==> Compiling Swift sources..."
+  compile_arch "$(uname -m)" "$MACOS_DIR/$APP_NAME"
+fi
 
 cp "$ROOT_DIR/Info.plist" "$CONTENTS/Info.plist"
 
