@@ -9,6 +9,7 @@ struct TopBarView: View {
     let onRequestFocus: () -> Void
 
     @State private var showComposerPopover = false
+    @State private var showDisplayPopover = false
     @State private var quickTemplate: TaskTemplate = .requirement
     @State private var quickTitle = ""
     @State private var quickBody = ""
@@ -119,6 +120,9 @@ struct TopBarView: View {
             if !shown {
                 store.isQuickAdding = false
             }
+        }
+        .onChange(of: showDisplayPopover) { _, shown in
+            store.activePopoverCount = max(0, store.activePopoverCount + (shown ? 1 : -1))
         }
     }
 
@@ -241,27 +245,47 @@ struct TopBarView: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .frame(width: 16)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .frame(width: 15)
                 Text(title)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .foregroundColor(active ? tint : .white.opacity(0.84))
-            .padding(.horizontal, 9)
+            .foregroundColor(active ? tint : .white.opacity(0.86))
+            .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(active ? tint.opacity(0.18) : Color.white.opacity(0.04))
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(active ? tint.opacity(0.18) : Color.white.opacity(0.05))
             )
         }
         .buttonStyle(.plain)
     }
 
-    /// 左侧快捷显示器切换菜单（不依赖顶部状态栏图标即可直接指定外接屏）
+    /// 左侧快捷显示器切换入口（改用统一 menuRow + popover，避免 SwiftUI Menu 在暗底卡片中被压缩或文字变黑）
     private var displayPickerMenu: some View {
+        let isSpecified = store.preferredDisplayID != nil
+        let tint = Color(red: 0.56, green: 0.78, blue: 1.0)
+
+        return menuRow(
+            icon: "display",
+            title: "屏幕",
+            active: isSpecified || showDisplayPopover,
+            tint: tint
+        ) {
+            onRequestFocus()
+            showDisplayPopover.toggle()
+        }
+        .popover(isPresented: $showDisplayPopover, arrowEdge: .trailing) {
+            displayPickerPopover
+        }
+        .help(isSpecified ? "当前指定显示器：\(store.preferredDisplayName ?? "外接屏")（点击切换）" : "当前跟随鼠标所在屏幕（点击指定显示器）")
+    }
+
+    /// 显示器切换浮层内容
+    private var displayPickerPopover: some View {
         let displays = TaskStore.availableDisplays()
         let activeIdx = TaskStore.resolvePreferredDisplayIndex(
             preferredID: store.preferredDisplayID,
@@ -269,54 +293,50 @@ struct TopBarView: View {
             displays: displays
         )
         let isSpecified = store.preferredDisplayID != nil
-        let tint = Color(red: 0.56, green: 0.78, blue: 1.0)
 
-        return Menu {
-            Button {
+        return VStack(alignment: .leading, spacing: 4) {
+            displayOptionButton(title: "跟随鼠标所在屏幕", selected: !isSpecified) {
                 store.selectDisplay(id: nil, name: nil)
-            } label: {
-                if !isSpecified {
-                    Label("跟随鼠标所在屏幕", systemImage: "checkmark")
-                } else {
-                    Text("跟随鼠标所在屏幕")
-                }
+                showDisplayPopover = false
             }
 
-            Divider()
+            if !displays.isEmpty {
+                Divider()
+                    .padding(.vertical, 2)
+            }
 
             ForEach(Array(displays.enumerated()), id: \.element.id) { idx, display in
-                Button {
+                displayOptionButton(title: display.label, selected: activeIdx == idx) {
                     store.selectDisplay(id: display.id, name: display.name)
-                } label: {
-                    if activeIdx == idx {
-                        Label(display.label, systemImage: "checkmark")
-                    } else {
-                        Text(display.label)
-                    }
+                    showDisplayPopover = false
                 }
             }
-        } label: {
+        }
+        .padding(8)
+        .frame(minWidth: 220)
+    }
+
+    private func displayOptionButton(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: "display")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 16)
-                Text("屏幕")
-                    .font(.system(size: 12, weight: .medium))
+                Image(systemName: selected ? "checkmark" : "")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .frame(width: 14)
+                    .foregroundColor(.accentColor)
+                Text(title)
+                    .font(.system(size: 12))
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .foregroundColor(isSpecified ? tint : .white.opacity(0.84))
-            .padding(.horizontal, 9)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isSpecified ? tint.opacity(0.18) : Color.white.opacity(0.04))
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(selected ? Color.accentColor.opacity(0.14) : .clear)
             )
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .help(isSpecified ? "当前指定显示器：\(store.preferredDisplayName ?? "外接屏")（点击切换）" : "当前跟随鼠标所在屏幕（点击指定显示器）")
+        .buttonStyle(.plain)
     }
 
     // MARK: - 底部居中极细缩放条

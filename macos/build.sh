@@ -25,6 +25,7 @@ swiftc \
   "$ROOT_DIR/Sources/ClothespinCardView.swift" \
   "$ROOT_DIR/Sources/TopBarView.swift" \
   "$ROOT_DIR/Sources/FloatingPanelController.swift" \
+  "$ROOT_DIR/Sources/UpdateManager.swift" \
   "$ROOT_DIR/Sources/main.swift" \
   -o "$MACOS_DIR/$APP_NAME"
 

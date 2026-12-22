@@ -12,7 +12,9 @@ const {
   dialog,
   globalShortcut,
   nativeImage,
-  Notification
+  Notification,
+  net,
+  shell
 } = require('electron');
 
 const {
@@ -21,6 +23,8 @@ const {
   MIN_PANEL_HEIGHT,
   MAX_PANEL_HEIGHT
 } = require('./taskStore');
+// 引入基于 GitHub Releases 的应用内一键更新器
+const { createUpdater } = require('./updater');
 
 // Windows 通知与任务栏应用标识
 const APP_USER_MODEL_ID = 'com.local.clipline';
@@ -31,6 +35,8 @@ const POPOVER_EXPANDED_HEIGHT = 468;
 let store = null;
 let barWindow = null;
 let tray = null;
+// 应用内更新器实例（负责启动静默检查与托盘手动更新）
+let updater = null;
 const noteWindows = new Map();
 
 // 悬浮栏显隐与交互状态
@@ -741,6 +747,13 @@ function updateTrayTooltipAndMenu() {
         showToast(next ? '已开启开机自启' : '已关闭开机自启');
       }
     },
+    {
+      // 托盘手动检查更新入口（下载中动态显示状态文案）
+      label: updater?.getStatusText() || `检查更新（当前 v${app.getVersion()}）`,
+      click: () => {
+        if (updater) updater.checkForUpdates({ silent: false });
+      }
+    },
     { type: 'separator' },
     {
       label: '退出 ClipLine',
@@ -1108,9 +1121,24 @@ app.whenReady().then(() => {
   });
 
   registerIpcHandlers();
+  // 初始化应用内更新器（复用便携版可执行路径并联动托盘菜单状态）
+  updater = createUpdater({
+    app,
+    net,
+    dialog,
+    shell,
+    getTargetExecutable: getLaunchExecutablePath,
+    onToast: (msg) => showToast(msg),
+    onStatusChange: () => updateTrayTooltipAndMenu()
+  });
   createBarWindow();
   createTray();
   startTopHoverPolling();
+
+  // 启动 4 秒后静默检查一次 GitHub Release 更新，不阻塞启动速度
+  setTimeout(() => {
+    if (updater) updater.checkForUpdates({ silent: true });
+  }, 4000);
 
   // 注册全局快捷键 Ctrl+Alt+N（兼容 macOS ⌃⌥N）
   globalShortcut.register('CommandOrControl+Alt+N', () => {

@@ -11,6 +11,7 @@ const {
   getChecklistProgress,
   getReminderText
 } = require('../src/taskStore');
+const { isVersionNewer, pickWindowsAsset, isValidPeExecutable } = require('../src/updater');
 
 function runSelfTests() {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ClipLineWinSelfTest-'));
@@ -173,6 +174,23 @@ function runSelfTests() {
     assert.strictEqual(TaskStore.resolvePreferredDisplayIndex('202', 'DELL U2720Q', mockDisplays), 1);
     assert.strictEqual(TaskStore.resolvePreferredDisplayIndex('999', 'DELL U2720Q', mockDisplays), 1);
     assert.strictEqual(TaskStore.resolvePreferredDisplayIndex('999', 'Disconnected', mockDisplays), null);
+
+    // 10. 自动更新版本号比较、Windows 附件筛选与 PE 文件头校验验证
+    assert.strictEqual(isVersionNewer('v1.0.2', '1.0.1'), true);
+    assert.strictEqual(isVersionNewer('v1.0.10', '1.0.2'), true);
+    assert.strictEqual(isVersionNewer('v1.0.1', '1.0.1'), false);
+    assert.strictEqual(isVersionNewer('v1.0.0', '1.0.1'), false);
+    const picked = pickWindowsAsset([
+      { name: 'ClipLine-v1.0.2-macos-arm64.zip', browser_download_url: 'https://example.com/a.zip' },
+      { name: 'ClipLine-1.0.2-win-x64.exe', browser_download_url: 'https://example.com/a.exe' }
+    ]);
+    assert.strictEqual(picked?.name, 'ClipLine-1.0.2-win-x64.exe');
+    const fakeExe = path.join(tempDir, 'valid.exe');
+    const fakeHtml = path.join(tempDir, 'bad.exe');
+    fs.writeFileSync(fakeExe, Buffer.from([0x4d, 0x5a, 0x90, 0x00]));
+    fs.writeFileSync(fakeHtml, '<html>error</html>');
+    assert.strictEqual(isValidPeExecutable(fakeExe), true);
+    assert.strictEqual(isValidPeExecutable(fakeHtml), false);
 
     console.log('ClipLine-Windows self-tests passed!');
   } finally {

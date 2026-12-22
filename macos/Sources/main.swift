@@ -48,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var panelController: FloatingPanelController!
     private var cancellables = Set<AnyCancellable>()
     private var launchAtLoginMenuItem: NSMenuItem?
+    private var checkUpdateMenuItem: NSMenuItem?
+    private var updateManager: UpdateManager!
     private var hoverModeMenuItems: [TopHoverMode: NSMenuItem] = [:]
     private var displaySubmenu: NSMenu?
 
@@ -63,7 +65,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         store = TaskStore()
         panelController = FloatingPanelController(store: store)
+        updateManager = UpdateManager(
+            onToast: { [weak self] msg in self?.store.showToast(msg) },
+            onStatusTextChanged: { [weak self] statusText in
+                self?.checkUpdateMenuItem?.title = statusText ?? "检查更新（当前 v\(UpdateManager.currentVersion)）"
+            }
+        )
         setupStatusItem()
+
+        // 启动 4 秒后静默检查一次 GitHub Release 更新，不阻塞启动速度
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+            self?.updateManager.checkForUpdates(silent: true)
+        }
 
         store.$items
             .receive(on: RunLoop.main)
@@ -130,6 +143,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         menu.addItem(loginItem)
         launchAtLoginMenuItem = loginItem
 
+        // 检查更新入口
+        let updateItem = NSMenuItem(
+            title: "检查更新（当前 v\(UpdateManager.currentVersion)）",
+            action: #selector(checkForUpdates),
+            keyEquivalent: ""
+        )
+        menu.addItem(updateItem)
+        checkUpdateMenuItem = updateItem
+
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "退出 ClipLine", action: #selector(quitApp), keyEquivalent: "q"))
 
@@ -187,6 +209,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         LaunchAtLoginManager.setEnabled(next)
         launchAtLoginMenuItem?.state = LaunchAtLoginManager.isEnabled ? .on : .off
         store.showToast(next ? "已开启开机自启" : "已关闭开机自启")
+    }
+
+    @objc private func checkForUpdates() {
+        updateManager.checkForUpdates(silent: false)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -327,6 +353,17 @@ func runSelfTests() {
     let twoRowHeight = store.effectivePanelHeight(forScreenWidth: 400, maxVisibleHeight: 900)
     assert(twoRowHeight > store.panelHeight)
     assert(twoRowHeight <= floor(900 * 0.78))
+
+    // 自动更新版本号比较与 macOS 附件匹配验证
+    assert(UpdateManager.isVersionNewer("v1.0.2", than: "1.0.1"))
+    assert(UpdateManager.isVersionNewer("v1.0.10", than: "1.0.2"))
+    assert(!UpdateManager.isVersionNewer("v1.0.1", than: "1.0.1"))
+    assert(!UpdateManager.isVersionNewer("v1.0.0", than: "1.0.1"))
+    let mockAssets = [
+        GitHubRelease.Asset(name: "ClipLine-1.0.2-win-x64.exe", browserDownloadURL: "https://example.com/a.exe", size: 100),
+        GitHubRelease.Asset(name: "ClipLine-v1.0.2-macos-arm64.zip", browserDownloadURL: "https://example.com/a.zip", size: 100)
+    ]
+    assert(UpdateManager.pickMacAsset(from: mockAssets)?.name == "ClipLine-v1.0.2-macos-arm64.zip")
 
     print("ClipLine self-tests passed!")
 }
