@@ -280,6 +280,12 @@ func runSelfTests() {
     store.moveChecklistItem(taskID: t1.id, fromID: step2ID, toID: stepID)
     assert(store.item(for: t1.id)?.checklist.map(\.id) == [step2ID, stepID])
 
+    // 多行换行批量新增子步骤验证（忽略空行与首尾空格）
+    let batchAdded = store.addChecklistItems(taskID: t2.id, rawText: "  步骤A \n\n步骤B\r\n  步骤C  \n")
+    assert(batchAdded.map(\.text) == ["步骤A", "步骤B", "步骤C"])
+    assert(store.item(for: t2.id)?.checklist.map(\.text) == ["步骤A", "步骤B", "步骤C"])
+    assert(store.addChecklistItems(taskID: t2.id, rawText: "  \n \r\n ").isEmpty)
+
     // 搜索过滤（支持标题、正文、子清单）
     store.searchQuery = "提测"
     assert(store.activeItems.map(\.id) == [t1.id])

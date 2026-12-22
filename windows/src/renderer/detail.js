@@ -112,7 +112,8 @@
     if (saveDebounce) clearTimeout(saveDebounce);
     const pendingStep = state.newStepDraft.trim();
     if (pendingStep) {
-      await window.clipline.addChecklistItem(taskID, pendingStep);
+      // 保存窗口时同步提交未回车的子步骤草稿（支持多行批量拆分写入）
+      await window.clipline.addChecklistItem(taskID, state.newStepDraft);
       state.newStepDraft = '';
     }
     await window.clipline.updateTask(taskID, state.titleDraft, state.bodyDraft);
@@ -332,8 +333,8 @@
         }
         ${item.checklist && item.checklist.length > 0 ? `<div class="checklist-items">${checklistItemsHtml}</div>` : ''}
         <div class="checklist-add-box">
-          <span style="color:rgba(255,255,255,0.42);display:inline-flex">${ICONS.plusCircle}</span>
-          <input id="newStepInput" type="text" placeholder="添加子步骤，回车确认..." value="${escapeHtml(state.newStepDraft)}" />
+          <span class="add-step-icon">${ICONS.plusCircle}</span>
+          <textarea id="newStepInput" rows="1" placeholder="添加子步骤（支持多行粘贴），回车确认...">${escapeHtml(state.newStepDraft)}</textarea>
         </div>
       </div>
 
@@ -396,16 +397,25 @@
     }
 
     if (stepInput) {
+      // 按内容行数自动撑高新增子步骤输入框（单行保持紧凑，多行粘贴最高展开至 88px）
+      const syncStepInputHeight = () => {
+        stepInput.style.height = 'auto';
+        stepInput.style.height = `${Math.min(stepInput.scrollHeight, 88)}px`;
+      };
+      syncStepInputHeight();
+
       stepInput.addEventListener('input', (e) => {
         state.newStepDraft = e.target.value;
+        syncStepInputHeight();
       });
       stepInput.addEventListener('keydown', async (e) => {
-        if (e.key === 'Enter') {
+        // 回车直接按换行拆分为多条子步骤；Shift+Enter 保留换行；输入法组合态不拦截
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
           e.preventDefault();
-          const text = state.newStepDraft.trim();
-          if (!text) return;
+          const rawText = state.newStepDraft;
+          if (!rawText.trim()) return;
           state.newStepDraft = '';
-          await window.clipline.addChecklistItem(taskID, text);
+          await window.clipline.addChecklistItem(taskID, rawText);
         }
       });
     }

@@ -225,11 +225,9 @@ struct NoteDetailWindowView: View {
 
                         Spacer()
 
-                        // 保存按钮：显式保存当前标题、正文及未回车的子步骤并收起窗口（支持 ⌘S）
+                        // 保存按钮：显式保存当前标题、正文及未回车的子步骤（支持多行批量写入）并收起窗口（支持 ⌘S）
                         Button {
-                            let pendingStep = newStepText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !pendingStep.isEmpty {
-                                store.addChecklistItem(taskID: item.id, text: pendingStep)
+                            if !store.addChecklistItems(taskID: item.id, rawText: newStepText).isEmpty {
                                 newStepText = ""
                             }
                             store.updateTask(id: item.id, title: titleText, body: bodyText)
@@ -469,19 +467,27 @@ struct NoteDetailWindowView: View {
                 .layoutPriority(1)
             }
 
-            HStack(spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
                 Image(systemName: "plus.circle")
                     .font(.system(size: 12))
                     .foregroundColor(.white.opacity(0.4))
-                TextField("添加子步骤，回车确认...", text: $newStepText)
+                    .padding(.top, 2)
+                TextField("添加子步骤（支持多行粘贴），回车确认...", text: $newStepText, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .foregroundColor(.white)
+                    .lineLimit(1...4)
+                    .onKeyPress(keys: [.return], phases: .down) { press in
+                        if press.modifiers.contains(.shift) {
+                            newStepText.append("\n")
+                            return .handled
+                        }
+                        return .ignored
+                    }
                     .onSubmit {
-                        let text = newStepText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !text.isEmpty else { return }
-                        store.addChecklistItem(taskID: item.id, text: text)
-                        newStepText = ""
+                        if !store.addChecklistItems(taskID: item.id, rawText: newStepText).isEmpty {
+                            newStepText = ""
+                        }
                     }
             }
             .padding(.horizontal, 8)

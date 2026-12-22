@@ -563,17 +563,35 @@ class TaskStore {
   // MARK: - 子步骤清单（Checklist）
 
   /**
-   * 添加子待办步骤
+   * 按换行拆分多条子步骤文本（去除每行首尾空白并忽略空行，兼容 \r\n / \n / \r）
    */
-  addChecklistItem(taskID, text) {
-    const trimmed = String(text || '').trim();
+  static parseChecklistLines(rawText) {
+    return String(rawText || '')
+      .split(/\r\n|\r|\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+
+  /**
+   * 批量添加子待办步骤（支持单行与多行换行输入，单次落盘与广播）
+   */
+  addChecklistItems(taskID, rawText) {
+    const lines = TaskStore.parseChecklistLines(rawText);
     const idx = this.items.findIndex((it) => it.id === taskID);
-    if (!trimmed || idx < 0) return null;
-    const step = normalizeChecklistItem({ text: trimmed, progress: 0 });
-    this.items[idx].checklist.push(step);
+    if (lines.length === 0 || idx < 0) return [];
+    const created = lines.map((text) => normalizeChecklistItem({ text, progress: 0 }));
+    this.items[idx].checklist.push(...created);
     this.saveTasks();
     this.emitChange();
-    return step;
+    return created;
+  }
+
+  /**
+   * 添加子待办步骤（内部复用批量解析，兼容单行返回首条步骤与多行批量写入）
+   */
+  addChecklistItem(taskID, text) {
+    const created = this.addChecklistItems(taskID, text);
+    return created[0] || null;
   }
 
   /**

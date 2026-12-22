@@ -89,6 +89,18 @@ function runSelfTests() {
       [step2.id, step1.id]
     );
 
+    // 验证多行换行文本批量新增子步骤（自动忽略空行与首尾空格）
+    const batchSteps = store.addChecklistItems(t2.id, '  步骤A \n\n步骤B\r\n  步骤C  \n');
+    assert.deepStrictEqual(
+      batchSteps.map((s) => s.text),
+      ['步骤A', '步骤B', '步骤C']
+    );
+    assert.deepStrictEqual(
+      store.getItem(t2.id).checklist.map((s) => s.text),
+      ['步骤A', '步骤B', '步骤C']
+    );
+    assert.deepStrictEqual(store.addChecklistItems(t2.id, ' \n \r\n '), []);
+
     // 4. 搜索过滤（支持标题、正文与子步骤）
     assert.deepStrictEqual(
       store.getActiveItems('提测').map((it) => it.id),

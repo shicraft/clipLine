@@ -1268,7 +1268,7 @@ body.detail-body {
 
 .checklist-add-box {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   flex-shrink: 0;
   padding: 5px 8px;
@@ -1276,16 +1276,31 @@ body.detail-body {
   background: rgba(255, 255, 255, 0.06);
 }
 
-.checklist-add-box input {
+.checklist-add-box .add-step-icon {
+  color: rgba(255, 255, 255, 0.42);
+  display: inline-flex;
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
+.checklist-add-box input,
+.checklist-add-box textarea {
   flex: 1;
+  min-width: 0;
   background: transparent;
   border: none;
   outline: none;
   font-size: 12.5px;
+  line-height: 1.45;
   color: #fff;
+  resize: none;
+  overflow-y: auto;
+  max-height: 88px;
+  padding: 0;
 }
 
-.checklist-add-box input::placeholder {
+.checklist-add-box input::placeholder,
+.checklist-add-box textarea::placeholder {
   color: rgba(255, 255, 255, 0.36);
 }
 

@@ -328,12 +328,28 @@ final class TaskStore: ObservableObject {
 
     // MARK: - 子待办清单（Checklist）
 
-    func addChecklistItem(taskID: UUID, text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let idx = items.firstIndex(where: { $0.id == taskID }) else { return }
-        items[idx].checklist.append(ChecklistItem(text: trimmed))
+    /// 按换行拆分多条子步骤文本（自动去除每行首尾空白并过滤空行）
+    static func parseChecklistLines(_ rawText: String) -> [String] {
+        rawText
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// 批量新增子步骤（单次持久化，兼容单行与多行换行输入）
+    @discardableResult
+    func addChecklistItems(taskID: UUID, rawText: String) -> [ChecklistItem] {
+        let lines = Self.parseChecklistLines(rawText)
+        guard !lines.isEmpty,
+              let idx = items.firstIndex(where: { $0.id == taskID }) else { return [] }
+        let created = lines.map { ChecklistItem(text: $0) }
+        items[idx].checklist.append(contentsOf: created)
         save()
+        return created
+    }
+
+    func addChecklistItem(taskID: UUID, text: String) {
+        addChecklistItems(taskID: taskID, rawText: text)
     }
 
     func toggleChecklistItem(taskID: UUID, stepID: UUID) {
