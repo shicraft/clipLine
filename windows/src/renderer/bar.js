@@ -225,16 +225,48 @@
   }
 
   /**
-   * 同步 CSS 布局变量（悬浮栏高度、卡片宽高、换行模式列数与容器高度）
+   * 同步 CSS 布局变量（悬浮栏高度、卡片宽高、四边停靠样式类、换行模式列数与容器尺寸）
    */
   function applyLayoutVars() {
     if (!state.snapshot) return;
-    const { panelHeight, cardHeight, cardWidth, isWrapMode } = state.snapshot.settings;
+    const { panelHeight, cardHeight, cardWidth, isWrapMode, dockEdge = 'top' } = state.snapshot.settings;
+    const isVertical = dockEdge === 'left' || dockEdge === 'right';
     document.documentElement.style.setProperty('--panel-height', `${panelHeight}px`);
     document.documentElement.style.setProperty('--card-height', `${cardHeight}px`);
     document.documentElement.style.setProperty('--card-width', `${cardWidth}px`);
 
-    // 计算换行模式下的列数与舞台实际高度（与主进程 effectivePanelHeight 保持一致）
+    barStageEl.classList.remove('dock-top', 'dock-bottom', 'dock-left', 'dock-right');
+    barStageEl.classList.add(`dock-${dockEdge}`);
+
+    if (isVertical) {
+      // 侧边停靠（左/右）：默认单列竖排，换行模式下自动多列排布并填满视口高度
+      const baseW = Math.max(230, cardWidth + 34);
+      let stageWidth = baseW;
+      let cols = 1;
+      if (isWrapMode) {
+        const menuH = state.isSearching ? 120 : 94;
+        const availH = Math.max(cardHeight + 10, window.innerHeight - menuH - 36);
+        const rowsPerCol = Math.max(1, Math.floor((availH + 12) / (cardHeight + 22)));
+        const list = state.showingHistory ? getCompletedItems() : getActiveItems();
+        cols = Math.max(1, Math.ceil(Math.max(1, list.length) / rowsPerCol));
+        if (cols > 1) {
+          const neededW = cols * cardWidth + (cols - 1) * 14 + 34;
+          const maxW = Math.max(baseW, Math.floor((window.screen?.availWidth || 1600) * 0.72));
+          stageWidth = Math.min(neededW, maxW);
+        }
+      }
+      state.wrapCols = cols;
+      document.documentElement.style.setProperty('--wrap-cols', String(cols));
+      document.documentElement.style.setProperty('--stage-width', `${stageWidth}px`);
+      document.documentElement.style.setProperty('--stage-height', '100%');
+      cardsScrollEl.classList.add('wrap-mode');
+      cardsTrackEl.classList.add('wrap-mode');
+      return;
+    }
+
+    document.documentElement.style.setProperty('--stage-width', '100%');
+
+    // 顶部/底部停靠：计算换行模式下的列数与舞台实际高度（与主进程 effectivePanelHeight 保持一致）
     const menuWidth = state.isSearching ? 132 : 96;
     const availW = Math.max(cardWidth, window.innerWidth - 16 - menuWidth - 14 - 18);
     const cols = Math.max(1, Math.floor((availW + 14) / (cardWidth + 14)));
@@ -257,16 +289,18 @@
   }
 
   /**
-   * 渲染左侧竖排舒适菜单栏
+   * 渲染菜单栏（顶/底停靠为左侧竖排，左/右停靠自动切换为顶部双列紧凑网格）
    */
   function renderLeftMenu() {
     if (!state.snapshot) return;
-    const { isPinned, isWrapMode, preferredDisplayID, preferredDisplayName } = state.snapshot.settings;
+    const { isPinned, isWrapMode, dockEdge = 'top', preferredDisplayID, preferredDisplayName } = state.snapshot.settings;
+    const isVertical = dockEdge === 'left' || dockEdge === 'right';
     const completedCount = state.snapshot.allCompletedCount;
     const isComposerOpen = state.popover?.type === 'composer';
     const isDisplaySpecified = preferredDisplayID !== null && preferredDisplayID !== undefined;
 
-    leftMenuEl.classList.toggle('searching', state.isSearching);
+    leftMenuEl.classList.toggle('searching', state.isSearching && !isVertical);
+    leftMenuEl.classList.toggle('compact-grid', isVertical);
 
     let fourthBlock = '';
     if (state.showingHistory && completedCount > 0) {
@@ -664,8 +698,13 @@
       const tpl = COMPOSER_TEMPLATES[c.template] || COMPOSER_TEMPLATES.requirement;
       const canSubmit = Boolean(c.title.trim() || c.body.trim() || c.imageDataUrl);
       const anchor = document.getElementById('btnNewTask')?.getBoundingClientRect();
-      const left = anchor ? anchor.right + 12 : 124;
-      const top = 12;
+      const dockEdge = state.snapshot?.settings?.dockEdge || 'top';
+      // 适配四边停靠自动计算新建浮层位置并钳制在窗口可视范围内
+      const rawLeft = dockEdge === 'right' ? (anchor ? anchor.left - 338 : 12) : anchor ? anchor.right + 12 : 124;
+      const rawTop = dockEdge === 'bottom' ? (anchor ? anchor.top - 120 : 12) : 12;
+      const pos = clampPopoverPosition(rawLeft, rawTop, 326, 260);
+      const left = pos.left;
+      const top = pos.top;
 
       const reminderEditorHtml = c.showReminderEditor
         ? `
@@ -820,8 +859,12 @@
     // 3. 显示器选择菜单
     if (type === 'display') {
       const anchor = document.getElementById('btnDisplayMenu')?.getBoundingClientRect();
-      const left = anchor ? anchor.right + 10 : 120;
-      const top = anchor ? Math.max(12, anchor.top - 40) : 90;
+      const dockEdge = state.snapshot?.settings?.dockEdge || 'top';
+      const rawLeft = dockEdge === 'right' ? (anchor ? anchor.left - 220 : 12) : anchor ? anchor.right + 10 : 120;
+      const rawTop = anchor ? Math.max(12, anchor.top - 40) : 90;
+      const pos = clampPopoverPosition(rawLeft, rawTop, 210, 140);
+      const left = pos.left;
+      const top = pos.top;
       const { preferredDisplayID, preferredDisplayName } = state.snapshot.settings;
       const isFollow = preferredDisplayID === null || preferredDisplayID === undefined;
 
@@ -1259,12 +1302,16 @@
   window.addEventListener('pointermove', async (e) => {
     if (!pendingDrag && !state.drag.active) return;
 
+    const dockEdge = state.snapshot?.settings?.dockEdge || 'top';
+    const isVertical = dockEdge === 'left' || dockEdge === 'right';
     const isWrap = Boolean(state.snapshot?.settings?.isWrapMode);
+    const allowVertical = isWrap || isVertical;
+    const allowHorizontal = !isVertical || (isWrap && state.wrapCols > 1);
 
     if (pendingDrag && !state.drag.active) {
       const dx = Math.abs(e.clientX - pendingDrag.startX);
       const dy = Math.abs(e.clientY - pendingDrag.startY);
-      if (isWrap ? Math.hypot(dx, dy) < 6 : dx < 6) return;
+      if (allowVertical ? Math.hypot(dx, dy) < 6 : dx < 6) return;
       state.drag.active = true;
       state.drag.taskID = pendingDrag.taskID;
       state.drag.startX = pendingDrag.startX;
@@ -1281,15 +1328,16 @@
     const cols = Math.max(1, state.wrapCols);
     const stepX = state.snapshot.settings.cardWidth + 14;
     const stepY = state.snapshot.settings.cardHeight + 22;
-    let visualX = e.clientX - state.drag.startX - state.drag.movedSlots * stepX;
-    let visualY = isWrap ? e.clientY - state.drag.startY - state.drag.movedRows * stepY : 0;
+    let visualX = allowHorizontal ? e.clientX - state.drag.startX - state.drag.movedSlots * stepX : 0;
+    let visualY = allowVertical ? e.clientY - state.drag.startY - state.drag.movedRows * stepY : 0;
 
     const ordered = getActiveItems();
     const curIdx = ordered.findIndex((it) => it.id === state.drag.taskID);
 
-    // 水平换位：换行模式下仅允许在同一行内左右换位，避免跨行视觉跳动
-    const canMoveRight = curIdx >= 0 && curIdx + 1 < ordered.length && (!isWrap || (curIdx % cols) + 1 < cols);
-    const canMoveLeft = curIdx > 0 && (!isWrap || curIdx % cols > 0);
+    // 水平换位：多行/侧边模式下仅允许在同一行内左右换位，避免跨行视觉跳动
+    const canMoveRight =
+      allowHorizontal && curIdx >= 0 && curIdx + 1 < ordered.length && (!allowVertical || (curIdx % cols) + 1 < cols);
+    const canMoveLeft = allowHorizontal && curIdx > 0 && (!allowVertical || curIdx % cols > 0);
 
     if (visualX > stepX * 0.52 && canMoveRight) {
       const nextID = ordered[curIdx + 1].id;
@@ -1305,16 +1353,16 @@
       state.drag.visualOffsetX = visualX;
       state.drag.visualOffsetY = visualY;
       await window.clipline.moveActiveTask(state.drag.taskID, prevID);
-    } else if (isWrap && visualY > stepY * 0.52 && curIdx >= 0 && curIdx + cols < ordered.length) {
-      // 换行模式下向下跨行换位
+    } else if (allowVertical && visualY > stepY * 0.52 && curIdx >= 0 && curIdx + cols < ordered.length) {
+      // 换行或侧边模式下向下换位
       const downID = ordered[curIdx + cols].id;
       state.drag.movedRows += 1;
       visualY -= stepY;
       state.drag.visualOffsetX = visualX;
       state.drag.visualOffsetY = visualY;
       await window.clipline.moveActiveTask(state.drag.taskID, downID);
-    } else if (isWrap && visualY < -stepY * 0.52 && curIdx - cols >= 0) {
-      // 换行模式下向上跨行换位
+    } else if (allowVertical && visualY < -stepY * 0.52 && curIdx - cols >= 0) {
+      // 换行或侧边模式下向上换位
       const upID = ordered[curIdx - cols].id;
       state.drag.movedRows -= 1;
       visualY += stepY;
@@ -1350,11 +1398,12 @@
     renderCards();
   });
 
-  // 鼠标滚轮：单行模式将垂直滚轮转为横向滚动；换行模式保留原生垂直滚动
+  // 鼠标滚轮：单行顶/底模式将垂直滚轮转为横向滚动；换行或侧边停靠保留原生垂直滚动
   cardsScrollEl.addEventListener(
     'wheel',
     (e) => {
-      if (state.snapshot?.settings?.isWrapMode) return;
+      const dockEdge = state.snapshot?.settings?.dockEdge || 'top';
+      if (state.snapshot?.settings?.isWrapMode || dockEdge === 'left' || dockEdge === 'right') return;
       const checklistEl = e.target.closest('.card-checklist');
       if (checklistEl && checklistEl.scrollHeight > checklistEl.clientHeight) {
         return;
@@ -1367,8 +1416,9 @@
     { passive: false }
   );
 
-  // ==================== 底部缩放手柄拖拽调高 ====================
+  // ==================== 边缘缩放手柄拖拽调卡片尺寸（适配四边方向） ====================
 
+  let resizeStartX = 0;
   let resizeStartY = 0;
   let resizeBaseHeight = 204;
   // 换行模式下记录开始拖拽时的行数，使多行拖拽位移与卡片单行高度变化成等比
@@ -1378,9 +1428,11 @@
     if (e.button !== 0 || !state.snapshot) return;
     e.preventDefault();
     state.isResizing = true;
+    resizeStartX = e.screenX;
     resizeStartY = e.screenY;
     resizeBaseHeight = state.snapshot.settings.panelHeight;
-    if (state.snapshot.settings.isWrapMode) {
+    const dockEdge = state.snapshot.settings.dockEdge || 'top';
+    if (state.snapshot.settings.isWrapMode && dockEdge !== 'left' && dockEdge !== 'right') {
       const list = state.showingHistory ? getCompletedItems() : getActiveItems();
       resizeStartRows = Math.max(1, Math.ceil(Math.max(1, list.length) / Math.max(1, state.wrapCols)));
     } else {
@@ -1391,9 +1443,14 @@
   });
 
   window.addEventListener('pointermove', (e) => {
-    if (!state.isResizing) return;
-    const nextHeight = resizeBaseHeight + (e.screenY - resizeStartY) / resizeStartRows;
-    window.clipline.setPanelHeight(nextHeight);
+    if (!state.isResizing || !state.snapshot) return;
+    const dockEdge = state.snapshot.settings.dockEdge || 'top';
+    let delta = 0;
+    if (dockEdge === 'bottom') delta = -(e.screenY - resizeStartY) / resizeStartRows;
+    else if (dockEdge === 'left') delta = e.screenX - resizeStartX;
+    else if (dockEdge === 'right') delta = -(e.screenX - resizeStartX);
+    else delta = (e.screenY - resizeStartY) / resizeStartRows;
+    window.clipline.setPanelHeight(resizeBaseHeight + delta);
   });
 
   window.addEventListener('pointerup', () => {

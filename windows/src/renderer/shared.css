@@ -83,6 +83,89 @@ body.bar-body {
   transition: border-color 0.15s ease;
 }
 
+/* 底部停靠：缩放手柄翻转到顶部，主体在下方 */
+.bar-stage.dock-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  flex-direction: column-reverse;
+}
+
+/* 左侧 / 右侧停靠：纵向面板，按内容宽度贴边固定，留出透明区域给弹窗不拉伸卡片 */
+.bar-stage.dock-left {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--stage-width, 240px);
+  height: 100%;
+  flex-direction: row;
+}
+
+.bar-stage.dock-right {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: var(--stage-width, 240px);
+  height: 100%;
+  flex-direction: row-reverse;
+}
+
+.bar-stage.dock-left .bar-main-row,
+.bar-stage.dock-right .bar-main-row {
+  flex-direction: column;
+  padding-left: 10px;
+  padding-right: 10px;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.bar-stage.dock-left .cards-scroll,
+.bar-stage.dock-right .cards-scroll {
+  width: 100%;
+  padding-right: 0;
+  padding-bottom: 14px;
+}
+
+.bar-stage.dock-left .resize-bar,
+.bar-stage.dock-right .resize-bar {
+  width: 12px;
+  height: 100%;
+  cursor: ew-resize;
+}
+
+.bar-stage.dock-left .resize-pill,
+.bar-stage.dock-right .resize-pill {
+  width: 4px;
+  height: 40px;
+}
+
+.bar-stage.dock-left .resize-bar:hover .resize-pill,
+.bar-stage.dock-right .resize-bar:hover .resize-pill,
+.bar-stage.dock-left .resize-bar.resizing .resize-pill,
+.bar-stage.dock-right .resize-bar.resizing .resize-pill {
+  width: 4px;
+  height: 58px;
+}
+
+/* 侧边停靠时的双列紧凑菜单 */
+.left-menu.compact-grid {
+  width: var(--card-width);
+  height: auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.left-menu.compact-grid .menu-row,
+.left-menu.compact-grid .menu-search-box {
+  height: 26px;
+}
+
+.left-menu.compact-grid .menu-search-box {
+  grid-column: 1 / -1;
+}
+
 .bar-stage.drop-targeted {
   border-color: rgba(59, 130, 246, 0.85);
 }

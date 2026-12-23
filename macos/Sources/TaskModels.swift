@@ -23,8 +23,68 @@ extension NSScreen {
     }
 }
 
-/// 顶边鼠标悬停触发热区模式（避免与 Tendedero 等顶部工具冲突）
+/// 便签栏停靠显示位置（支持屏幕四边任意区域）
+enum DockEdge: String, Codable, CaseIterable {
+    case top
+    case bottom
+    case left
+    case right
+
+    var label: String {
+        switch self {
+        case .top: return "顶部（默认）"
+        case .bottom: return "底部"
+        case .left: return "左侧"
+        case .right: return "右侧"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .top: return "顶部"
+        case .bottom: return "底部"
+        case .left: return "左侧"
+        case .right: return "右侧"
+        }
+    }
+
+    var isVertical: Bool {
+        self == .left || self == .right
+    }
+}
+
+/// 鼠标悬停触发边缘（默认跟随显示位置，也可自由指定任意一边）
+enum HoverEdge: String, Codable, CaseIterable {
+    case followDock
+    case top
+    case bottom
+    case left
+    case right
+
+    var label: String {
+        switch self {
+        case .followDock: return "跟随显示位置（默认）"
+        case .top: return "屏幕顶边"
+        case .bottom: return "屏幕底边"
+        case .left: return "屏幕左边"
+        case .right: return "屏幕右边"
+        }
+    }
+
+    func resolved(with dockEdge: DockEdge) -> DockEdge {
+        switch self {
+        case .followDock: return dockEdge
+        case .top: return .top
+        case .bottom: return .bottom
+        case .left: return .left
+        case .right: return .right
+        }
+    }
+}
+
+/// 边缘鼠标悬停触发热区范围（支持避开角落关闭按钮与多工具防冲突）
 enum TopHoverMode: String, CaseIterable {
+    case safeCenter
     case full
     case leftHalf
     case rightHalf
@@ -32,10 +92,11 @@ enum TopHoverMode: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .full: return "顶边全宽触发（默认）"
-        case .leftHalf: return "仅顶边左半区触发"
-        case .rightHalf: return "仅顶边右半区触发"
-        case .disabled: return "关闭悬停（仅 ⌃⌥N 唤出）"
+        case .safeCenter: return "居中触发（避开角落按钮）"
+        case .full: return "整边全宽触发"
+        case .leftHalf: return "前半区触发（左半/上半）"
+        case .rightHalf: return "后半区触发（右半/下半）"
+        case .disabled: return "关闭悬停（仅 ⌃⌥N / 小挂件唤出）"
         }
     }
 }

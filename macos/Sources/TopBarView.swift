@@ -33,50 +33,58 @@ struct TopBarView: View {
     @State private var wrapColumnCount: Int = 1
     @FocusState private var isSearchFocused: Bool
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 14) {
-                leftVerticalMenu
-                    .padding(.top, 10)
+    private var popoverEdge: Edge {
+        switch store.dockEdge {
+        case .right: return .leading
+        case .bottom: return .top
+        default: return .trailing
+        }
+    }
 
-                if store.isWrapMode {
-                    GeometryReader { geo in
-                        let availW = max(store.cardWidth, geo.size.width - 18)
-                        let cols = store.wrapColumns(forAvailableWidth: availW)
-                        let gridCols = Array(
-                            repeating: GridItem(.fixed(store.cardWidth), spacing: 14, alignment: .top),
-                            count: cols
-                        )
-                        ScrollView(.vertical, showsIndicators: false) {
-                            LazyVGrid(columns: gridCols, alignment: .leading, spacing: 12) {
-                                cardsContent(cols: cols)
-                            }
-                            .padding(.trailing, 18)
-                            .padding(.bottom, 10)
-                        }
-                        .onAppear { wrapColumnCount = cols }
-                        .onChange(of: cols) { _, newCols in wrapColumnCount = newCols }
+    var body: some View {
+        Group {
+            if store.dockEdge.isVertical {
+                HStack(spacing: 0) {
+                    if store.dockEdge == .right {
+                        verticalResizeBar(invertDelta: true)
                     }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        compactGridMenu
+                            .padding(.top, 10)
+
+                        verticalCardsArea
+                    }
+                    .padding(.horizontal, 10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 14) {
-                            cardsContent(cols: 1)
-                        }
-                        .padding(.trailing, 18)
-                        .padding(.bottom, 10)
+
+                    if store.dockEdge == .left {
+                        verticalResizeBar(invertDelta: false)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    if store.dockEdge == .bottom {
+                        horizontalResizeBar(invertDelta: true)
+                    }
+
+                    HStack(alignment: .top, spacing: 14) {
+                        leftVerticalMenu
+                            .padding(.top, 10)
+
+                        horizontalCardsArea
+                    }
+                    .padding(.leading, 16)
+
+                    Spacer(minLength: 0)
+
+                    if store.dockEdge == .top {
+                        horizontalResizeBar(invertDelta: false)
+                    }
                 }
             }
-            .padding(.leading, 16)
-
-            Spacer(minLength: 0)
-
-            // 底部居中极细拖拽缩放手柄
-            bottomResizeBar
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.black.opacity(0.001))
         .overlay(alignment: .bottom) {
             if let toast = store.toastMessage {
@@ -138,7 +146,7 @@ struct TopBarView: View {
             ) {
                 openComposer()
             }
-            .popover(isPresented: $showComposerPopover, arrowEdge: .trailing) {
+            .popover(isPresented: $showComposerPopover, arrowEdge: popoverEdge) {
                 composerPopover
             }
 
@@ -149,7 +157,7 @@ struct TopBarView: View {
                 tint: Color(red: 0.96, green: 0.65, blue: 0.25)
             ) {
                 store.isPinned.toggle()
-                store.showToast(store.isPinned ? "已钉住：常驻屏幕顶部" : "已取消钉住：移开自动隐藏")
+                store.showToast(store.isPinned ? "已钉住：常驻屏幕\(store.dockEdge.shortLabel)" : "已取消钉住：移开自动隐藏")
             }
 
             menuRow(
@@ -278,7 +286,7 @@ struct TopBarView: View {
             onRequestFocus()
             showDisplayPopover.toggle()
         }
-        .popover(isPresented: $showDisplayPopover, arrowEdge: .trailing) {
+        .popover(isPresented: $showDisplayPopover, arrowEdge: popoverEdge) {
             displayPickerPopover
         }
         .help(isSpecified ? "当前指定显示器：\(store.preferredDisplayName ?? "外接屏")（点击切换）" : "当前跟随鼠标所在屏幕（点击指定显示器）")
@@ -339,9 +347,169 @@ struct TopBarView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 底部居中极细缩放条
+    /// 顶部/底部停靠时的卡片区域（支持单行横向与自动换行网格）
+    @ViewBuilder
+    private var horizontalCardsArea: some View {
+        if store.isWrapMode {
+            GeometryReader { geo in
+                let availW = max(store.cardWidth, geo.size.width - 18)
+                let cols = store.wrapColumns(forAvailableWidth: availW)
+                let gridCols = Array(
+                    repeating: GridItem(.fixed(store.cardWidth), spacing: 14, alignment: .top),
+                    count: cols
+                )
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVGrid(columns: gridCols, alignment: .leading, spacing: 12) {
+                        cardsContent(cols: cols)
+                    }
+                    .padding(.trailing, 18)
+                    .padding(.bottom, 10)
+                }
+                .onAppear { wrapColumnCount = cols }
+                .onChange(of: cols) { _, newCols in wrapColumnCount = newCols }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    cardsContent(cols: 1)
+                }
+                .padding(.trailing, 18)
+                .padding(.bottom, 10)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 
-    private var bottomResizeBar: some View {
+    /// 左侧/右侧停靠时的纵向卡片区域（默认单列竖排，换行模式自动多列排布）
+    @ViewBuilder
+    private var verticalCardsArea: some View {
+        GeometryReader { geo in
+            let availW = max(store.cardWidth, geo.size.width)
+            let cols = store.isWrapMode ? store.wrapColumns(forAvailableWidth: availW) : 1
+            let gridCols = Array(
+                repeating: GridItem(.fixed(store.cardWidth), spacing: 14, alignment: .top),
+                count: cols
+            )
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVGrid(columns: gridCols, alignment: .leading, spacing: 12) {
+                    cardsContent(cols: cols)
+                }
+                .padding(.bottom, 14)
+            }
+            .onAppear { wrapColumnCount = cols }
+            .onChange(of: cols) { _, newCols in wrapColumnCount = newCols }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// 左侧/右侧停靠时的紧凑双列顶部菜单栏
+    private var compactGridMenu: some View {
+        let menuCols = [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)]
+        return VStack(spacing: 4) {
+            LazyVGrid(columns: menuCols, spacing: 4) {
+                menuRow(icon: "plus", title: "新建", active: showComposerPopover, tint: .white) {
+                    openComposer()
+                }
+                .frame(height: 25)
+                .popover(isPresented: $showComposerPopover, arrowEdge: popoverEdge) {
+                    composerPopover
+                }
+
+                menuRow(
+                    icon: store.isPinned ? "pin.fill" : "pin",
+                    title: store.isPinned ? "已钉住" : "自动藏",
+                    active: store.isPinned,
+                    tint: Color(red: 0.96, green: 0.65, blue: 0.25)
+                ) {
+                    store.isPinned.toggle()
+                    store.showToast(store.isPinned ? "已钉住：常驻屏幕\(store.dockEdge.shortLabel)" : "已取消钉住：移开自动隐藏")
+                }
+                .frame(height: 25)
+
+                menuRow(
+                    icon: store.showingHistory ? "tray" : "clock.arrow.circlepath",
+                    title: store.showingHistory ? "待办" : (store.allCompletedCount == 0 ? "历史" : "历史 \(store.allCompletedCount)"),
+                    active: store.showingHistory,
+                    tint: Color(red: 0.40, green: 0.82, blue: 0.94)
+                ) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        store.showingHistory.toggle()
+                    }
+                }
+                .frame(height: 25)
+
+                if store.showingHistory && store.allCompletedCount > 0 {
+                    menuRow(icon: "trash", title: "清空", active: false, tint: Color(red: 0.94, green: 0.42, blue: 0.40)) {
+                        store.clearCompleted()
+                    }
+                    .frame(height: 25)
+                } else {
+                    menuRow(icon: "magnifyingglass", title: store.isSearching ? "收搜" : "搜索", active: store.isSearching, tint: .white) {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            store.isSearching.toggle()
+                        }
+                    }
+                    .frame(height: 25)
+                }
+
+                menuRow(
+                    icon: store.isWrapMode ? "square.grid.2x2" : "rectangle.split.3x1",
+                    title: store.isWrapMode ? "多列" : "单列",
+                    active: store.isWrapMode,
+                    tint: Color(red: 0.68, green: 0.62, blue: 0.98)
+                ) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        store.isWrapMode.toggle()
+                    }
+                    store.showToast(store.isWrapMode ? "已切换：多列展开" : "已切换：单列滚动")
+                }
+                .frame(height: 25)
+
+                displayPickerMenu
+                    .frame(height: 25)
+            }
+
+            if store.isSearching {
+                HStack(spacing: 4) {
+                    TextField("搜索便签...", text: $store.searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundColor(.white)
+                        .focused($isSearchFocused)
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            store.isSearching = false
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundColor(.white.opacity(0.5))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.10)))
+            }
+        }
+        .padding(6)
+        .frame(width: store.cardWidth)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(Color(red: 0.135, green: 0.145, blue: 0.168).opacity(0.96))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(Color.white.opacity(0.08), lineWidth: 0.6)
+        )
+        .shadow(color: .black.opacity(0.28), radius: 2, x: 0, y: 1)
+        .shadow(color: .black.opacity(0.34), radius: 11, x: 0, y: 6)
+    }
+
+    // MARK: - 边缘居中极细缩放条（适配四边停靠方向）
+
+    private func horizontalResizeBar(invertDelta: Bool) -> some View {
         HStack {
             Spacer()
             Capsule()
@@ -371,7 +539,8 @@ struct TopBarView: View {
                         store.isResizingBar = true
                     }
                     if let base = dragStartHeight {
-                        store.panelHeight = base + value.translation.height / CGFloat(dragStartRows)
+                        let signedDelta = invertDelta ? -value.translation.height : value.translation.height
+                        store.panelHeight = base + signedDelta / CGFloat(dragStartRows)
                     }
                 }
                 .onEnded { _ in
@@ -381,6 +550,46 @@ struct TopBarView: View {
                 }
         )
         .help("上下拖动调整卡片大小")
+    }
+
+    private func verticalResizeBar(invertDelta: Bool) -> some View {
+        VStack {
+            Spacer()
+            Capsule()
+                .fill(Color.white.opacity(isHoveringResize || store.isResizingBar ? 0.65 : 0.22))
+                .frame(width: 4, height: isHoveringResize || store.isResizingBar ? 58 : 40)
+                .shadow(color: .black.opacity(0.45), radius: 2, x: 1)
+                .animation(.easeOut(duration: 0.15), value: isHoveringResize)
+            Spacer()
+        }
+        .frame(width: 12)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHoveringResize = hovering
+            if hovering {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartHeight == nil {
+                        dragStartHeight = store.panelHeight
+                        store.isResizingBar = true
+                    }
+                    if let base = dragStartHeight {
+                        let signedDelta = invertDelta ? -value.translation.width : value.translation.width
+                        store.panelHeight = base + signedDelta
+                    }
+                }
+                .onEnded { _ in
+                    dragStartHeight = nil
+                    store.isResizingBar = false
+                }
+        )
+        .help("左右拖动调整卡片大小")
     }
 
     private func emptyCard(title: String, subtitle: String) -> some View {
@@ -665,36 +874,40 @@ struct TopBarView: View {
 
                 let stepX = store.cardWidth + 14
                 let stepY = store.cardHeight + 22
-                var visualX = value.translation.width - CGFloat(dragMovedSlots) * stepX
-                var visualY = store.isWrapMode ? (value.translation.height - CGFloat(dragMovedRows) * stepY) : 0
+                let allowVertical = store.isWrapMode || store.dockEdge.isVertical
+                let allowHorizontal = !store.dockEdge.isVertical || (store.isWrapMode && cols > 1)
+                var visualX = allowHorizontal ? (value.translation.width - CGFloat(dragMovedSlots) * stepX) : 0
+                var visualY = allowVertical ? (value.translation.height - CGFloat(dragMovedRows) * stepY) : 0
 
-                while visualX > stepX * 0.52 {
-                    let ordered = store.activeItems
-                    guard let idx = ordered.firstIndex(where: { $0.id == item.id }),
-                          idx + 1 < ordered.count,
-                          (!store.isWrapMode || (idx % max(1, cols)) + 1 < max(1, cols)) else { break }
-                    let nextID = ordered[idx + 1].id
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
-                        store.moveActiveTask(fromID: item.id, toID: nextID)
+                if allowHorizontal {
+                    while visualX > stepX * 0.52 {
+                        let ordered = store.activeItems
+                        guard let idx = ordered.firstIndex(where: { $0.id == item.id }),
+                              idx + 1 < ordered.count,
+                              (!allowVertical || (idx % max(1, cols)) + 1 < max(1, cols)) else { break }
+                        let nextID = ordered[idx + 1].id
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                            store.moveActiveTask(fromID: item.id, toID: nextID)
+                        }
+                        dragMovedSlots += 1
+                        visualX -= stepX
                     }
-                    dragMovedSlots += 1
-                    visualX -= stepX
+
+                    while visualX < -stepX * 0.52 {
+                        let ordered = store.activeItems
+                        guard let idx = ordered.firstIndex(where: { $0.id == item.id }),
+                              idx - 1 >= 0,
+                              (!allowVertical || (idx % max(1, cols)) > 0) else { break }
+                        let prevID = ordered[idx - 1].id
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                            store.moveActiveTask(fromID: item.id, toID: prevID)
+                        }
+                        dragMovedSlots -= 1
+                        visualX += stepX
+                    }
                 }
 
-                while visualX < -stepX * 0.52 {
-                    let ordered = store.activeItems
-                    guard let idx = ordered.firstIndex(where: { $0.id == item.id }),
-                          idx - 1 >= 0,
-                          (!store.isWrapMode || (idx % max(1, cols)) > 0) else { break }
-                    let prevID = ordered[idx - 1].id
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
-                        store.moveActiveTask(fromID: item.id, toID: prevID)
-                    }
-                    dragMovedSlots -= 1
-                    visualX += stepX
-                }
-
-                if store.isWrapMode && cols > 0 {
+                if allowVertical && cols > 0 {
                     while visualY > stepY * 0.52 {
                         let ordered = store.activeItems
                         guard let idx = ordered.firstIndex(where: { $0.id == item.id }),

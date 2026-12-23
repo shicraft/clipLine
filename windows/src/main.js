@@ -19,6 +19,8 @@ const {
 
 const {
   TaskStore,
+  DOCK_EDGES,
+  HOVER_EDGES,
   TOP_HOVER_MODES,
   MIN_PANEL_HEIGHT,
   MAX_PANEL_HEIGHT
@@ -28,12 +30,18 @@ const { createUpdater } = require('./updater');
 
 // Windows 通知与任务栏应用标识
 const APP_USER_MODEL_ID = 'com.local.clipline';
-// 浮层展开时临时扩展的最小窗口高度，避免新建/提醒浮层被裁切
+// 浮层展开时临时扩展的最小窗口高度/宽度，避免四边停靠下新建/提醒浮层被裁切
 const POPOVER_EXPANDED_HEIGHT = 468;
+const POPOVER_EXPANDED_WIDTH = 468;
 
 // 主进程全局状态字段
 let store = null;
 let barWindow = null;
+// 便签栏隐藏时的可爱桌面小挂件窗口（小木夹团子）
+let hintWindow = null;
+let hintCustomPos = null;
+// 桌面小挂件拖动起点快照（基于 screen.getCursorScreenPoint() 避免高分屏小数舍入漂移）
+let hintDragAnchor = null;
 let tray = null;
 // 应用内更新器实例（负责启动静默检查与托盘手动更新）
 let updater = null;
@@ -160,29 +168,29 @@ function resolveTargetDisplay() {
 }
 
 /**
- * 计算悬浮栏当前实际窗口高度（换行模式按行数动态撑高，有浮层打开时临时增高防止裁切）
+ * 计算悬浮栏当前停靠边对应的目标矩形（支持顶部/底部/左侧/右侧及浮层展开防裁切）
  */
-function getEffectiveBarHeight(display = resolveTargetDisplay()) {
+function getShownBarBounds(display = resolveTargetDisplay()) {
   const wa = display.workArea;
-  const baseH = store.effectivePanelHeight(wa.width, wa.height, {
+  const dockEdge = store.settings.dockEdge || 'top';
+  const viewCtx = {
     isSearching: interactionState.isSearching,
     showingHistory: interactionState.showingHistory,
     searchQuery: interactionState.searchQuery
-  });
-  return isPopoverExpanded ? Math.max(baseH, POPOVER_EXPANDED_HEIGHT) : baseH;
-}
-
-/**
- * 计算指定显示器上悬浮栏展开态的目标矩形
- */
-function getShownBarBounds(display) {
-  const wa = display.workArea;
-  return {
-    x: Math.round(wa.x),
-    y: Math.round(wa.y),
-    width: Math.round(wa.width),
-    height: Math.round(getEffectiveBarHeight(display))
   };
+  const baseSize = store.effectivePanelSize(wa.width, wa.height, viewCtx);
+
+  if (dockEdge === 'left' || dockEdge === 'right') {
+    const width = Math.round(isPopoverExpanded ? Math.max(baseSize.width, POPOVER_EXPANDED_WIDTH) : baseSize.width);
+    const height = Math.round(wa.height);
+    const x = dockEdge === 'left' ? Math.round(wa.x) : Math.round(wa.x + wa.width - width);
+    return { x, y: Math.round(wa.y), width, height };
+  }
+
+  const height = Math.round(isPopoverExpanded ? Math.max(baseSize.height, POPOVER_EXPANDED_HEIGHT) : baseSize.height);
+  const width = Math.round(wa.width);
+  const y = dockEdge === 'bottom' ? Math.round(wa.y + wa.height - height) : Math.round(wa.y);
+  return { x: Math.round(wa.x), y, width, height };
 }
 
 /**
@@ -223,11 +231,14 @@ function broadcastState(snapshot = store.getSnapshot()) {
   };
 
   if (barWindow && !barWindow.isDestroyed()) {
-    // 换行模式下任务增删可能改变总行数，广播状态前先同步窗口高度
+    // 换行模式或侧边停靠时任务增删可能改变面板尺寸，广播前先同步窗口边界
     if (isBarVisible && store.settings.isWrapMode) {
       syncBarFrameToTargetDisplay();
     }
     barWindow.webContents.send('clipline:state-updated', payload);
+  }
+  if (hintWindow && !hintWindow.isDestroyed()) {
+    hintWindow.webContents.send('clipline:state-updated', payload);
   }
   for (const win of noteWindows.values()) {
     if (!win.isDestroyed()) {
@@ -321,16 +332,24 @@ function showBar(activate = false) {
 
   if (!isBarVisible) {
     isBarVisible = true;
+    syncHintWindowVisibility();
     applyIgnoreMouseEvents(false);
 
+    const dockEdge = store.settings.dockEdge || 'top';
     const startOffset = 28;
     const totalSteps = 8;
     let step = 0;
 
-    barWindow.setBounds(
-      { ...endBounds, y: endBounds.y - startOffset },
-      false
-    );
+    // 按当前停靠边计算滑入起始偏移（上/下纵向滑入，左/右横向滑入）
+    const slideBounds = (ratio) => {
+      const dist = Math.round(startOffset * (1 - ratio));
+      if (dockEdge === 'bottom') return { ...endBounds, y: endBounds.y + dist };
+      if (dockEdge === 'left') return { ...endBounds, x: endBounds.x - dist };
+      if (dockEdge === 'right') return { ...endBounds, x: endBounds.x + dist };
+      return { ...endBounds, y: endBounds.y - dist };
+    };
+
+    barWindow.setBounds(slideBounds(0), false);
     barWindow.setOpacity(0);
     if (activate) {
       barWindow.show();
@@ -348,13 +367,7 @@ function showBar(activate = false) {
         clearBarAnimation();
         return;
       }
-      barWindow.setBounds(
-        {
-          ...endBounds,
-          y: Math.round(endBounds.y - startOffset * (1 - eased))
-        },
-        false
-      );
+      barWindow.setBounds(slideBounds(eased), false);
       barWindow.setOpacity(eased);
       if (progress >= 1) {
         clearBarAnimation();
@@ -364,6 +377,7 @@ function showBar(activate = false) {
     barWindow.setBounds(endBounds, false);
     barWindow.setOpacity(1);
     barWindow.setAlwaysOnTop(true, 'screen-saver');
+    syncHintWindowVisibility();
     if (activate) {
       barWindow.show();
       barWindow.focus();
@@ -372,7 +386,7 @@ function showBar(activate = false) {
 }
 
 /**
- * 收起顶部悬浮栏（钉住或正在交互时非 force 调用不隐藏）
+ * 收起悬浮栏（按停靠边滑出隐藏，随后按配置展示桌面小挂件）
  */
 function hideBar(force = false) {
   if (!barWindow || barWindow.isDestroyed()) return;
@@ -387,7 +401,8 @@ function hideBar(force = false) {
   applyIgnoreMouseEvents(false);
 
   const currentBounds = barWindow.getBounds();
-  const slideUp = 24;
+  const dockEdge = store.settings.dockEdge || 'top';
+  const slideDist = 24;
   const totalSteps = 6;
   let step = 0;
 
@@ -399,19 +414,20 @@ function hideBar(force = false) {
       clearBarAnimation();
       return;
     }
-    barWindow.setBounds(
-      {
-        ...currentBounds,
-        y: Math.round(currentBounds.y - slideUp * eased)
-      },
-      false
-    );
+    const offset = Math.round(slideDist * eased);
+    let nextBounds = { ...currentBounds, y: currentBounds.y - offset };
+    if (dockEdge === 'bottom') nextBounds = { ...currentBounds, y: currentBounds.y + offset };
+    else if (dockEdge === 'left') nextBounds = { ...currentBounds, x: currentBounds.x - offset };
+    else if (dockEdge === 'right') nextBounds = { ...currentBounds, x: currentBounds.x + offset };
+
+    barWindow.setBounds(nextBounds, false);
     barWindow.setOpacity(Math.max(0, 1 - eased));
     if (progress >= 1) {
       clearBarAnimation();
       if (!isBarVisible) {
         barWindow.hide();
         barWindow.setOpacity(1);
+        syncHintWindowVisibility();
       }
     }
   }, 16);
@@ -441,29 +457,19 @@ function scheduleHideIfNeeded(delayMs = 350) {
 }
 
 /**
- * 判断光标是否命中当前屏幕顶边悬停热区
+ * 判断光标是否命中当前屏幕配置的四边悬停热区（Windows 顶边自动避开浏览器右上角关闭按钮）
  */
 function isInHoverTriggerZone(mouse, display) {
-  const { bounds } = display;
-  if (mouse.x < bounds.x || mouse.x > bounds.x + bounds.width || mouse.y > bounds.y + 4) {
-    return false;
-  }
-  const midX = bounds.x + bounds.width / 2;
-  switch (store.settings.topHoverMode) {
-    case 'full':
-      return true;
-    case 'leftHalf':
-      return mouse.x < midX;
-    case 'rightHalf':
-      return mouse.x >= midX;
-    case 'disabled':
-    default:
-      return false;
-  }
+  return TaskStore.matchesHoverZone(mouse, display.bounds, {
+    dockEdge: store.settings.dockEdge,
+    hoverEdge: store.settings.hoverEdge,
+    mode: store.settings.topHoverMode,
+    isWindows: process.platform === 'win32'
+  });
 }
 
 /**
- * 启动全局光标轮询：在 Windows 上零钩子稳定实现顶边悬停唤出与移开自动隐藏
+ * 启动全局光标轮询：零钩子稳定实现四边悬停唤出与移开自动隐藏
  */
 function startTopHoverPolling() {
   if (hoverPollTimer) clearInterval(hoverPollTimer);
@@ -475,10 +481,13 @@ function startTopHoverPolling() {
     if (!isBarVisible) {
       if (isInHoverTriggerZone(mouse, display)) {
         if (!hoverShowTimeout) {
+          // 顶边停靠时使用 200ms 悬停延时，避免滑过浏览器标签/关闭按钮时误触发
+          const resolvedEdge = store.settings.hoverEdge === 'followDock' ? store.settings.dockEdge : store.settings.hoverEdge;
+          const dwellMs = resolvedEdge === 'top' ? 200 : 140;
           hoverShowTimeout = setTimeout(() => {
             hoverShowTimeout = null;
             showBar(false);
-          }, 120);
+          }, dwellMs);
         }
       } else if (hoverShowTimeout) {
         clearTimeout(hoverShowTimeout);
@@ -486,14 +495,13 @@ function startTopHoverPolling() {
       }
     } else if (!store.settings.isPinned && !hasActiveInteraction()) {
       const b = barWindow.getBounds();
-      const currentH = getEffectiveBarHeight(display);
       const inSafeRect =
-        mouse.x >= b.x - 16 &&
-        mouse.x <= b.x + b.width + 16 &&
-        mouse.y >= display.bounds.y - 4 &&
-        mouse.y <= display.workArea.y + currentH + 26;
+        mouse.x >= b.x - 20 &&
+        mouse.x <= b.x + b.width + 20 &&
+        mouse.y >= b.y - 20 &&
+        mouse.y <= b.y + b.height + 20;
 
-      if (inSafeRect) {
+      if (inSafeRect || isInHoverTriggerZone(mouse, display)) {
         if (hoverHideTimeout) {
           clearTimeout(hoverHideTimeout);
           hoverHideTimeout = null;
@@ -503,6 +511,85 @@ function startTopHoverPolling() {
       }
     }
   }, 80);
+}
+
+/**
+ * 计算隐藏态桌面小挂件「小木夹团子」默认停靠位置（贴近当前停靠边且避开浏览器右上角关闭按钮）
+ */
+function getDefaultHintPosition() {
+  const wa = resolveTargetDisplay().workArea;
+  const dockEdge = store.settings.dockEdge || 'top';
+  const w = 68;
+  const h = 70;
+  if (dockEdge === 'left') {
+    return { x: Math.round(wa.x + 14), y: Math.round(wa.y + wa.height / 2 - h / 2) };
+  }
+  if (dockEdge === 'right') {
+    return { x: Math.round(wa.x + wa.width - w - 14), y: Math.round(wa.y + wa.height / 2 - h / 2) };
+  }
+  if (dockEdge === 'bottom') {
+    return { x: Math.round(wa.x + wa.width - w - 24), y: Math.round(wa.y + wa.height - h - 18) };
+  }
+  // 顶部停靠默认将小挂件放在屏幕右下角舒适位置，绝不挡住顶部浏览器标签和关闭按钮
+  return { x: Math.round(wa.x + wa.width - w - 24), y: Math.round(wa.y + wa.height - h - 24) };
+}
+
+/**
+ * 懒创建隐藏态可爱桌面小挂件窗口
+ */
+function ensureHintWindow() {
+  if (hintWindow && !hintWindow.isDestroyed()) return hintWindow;
+  const pos = hintCustomPos || getDefaultHintPosition();
+  hintWindow = new BrowserWindow({
+    x: pos.x,
+    y: pos.y,
+    width: 68,
+    height: 70,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    show: false,
+    alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  });
+  hintWindow.setAlwaysOnTop(true, 'screen-saver');
+  hintWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  hintWindow.loadFile(path.join(__dirname, 'renderer', 'hint.html'));
+  hintWindow.on('closed', () => {
+    hintWindow = null;
+  });
+  return hintWindow;
+}
+
+/**
+ * 按当前配置与主悬浮栏显隐状态同步桌面小挂件显隐
+ */
+function syncHintWindowVisibility() {
+  if (!store) return;
+  const shouldShow = Boolean(store.settings.showDesktopHint && !isBarVisible);
+  if (shouldShow) {
+    const win = ensureHintWindow();
+    const pos = hintCustomPos || getDefaultHintPosition();
+    win.setPosition(pos.x, pos.y, false);
+    if (!win.isVisible()) {
+      win.showInactive();
+      win.setAlwaysOnTop(true, 'screen-saver');
+    }
+  } else if (hintWindow && !hintWindow.isDestroyed() && hintWindow.isVisible()) {
+    hintWindow.hide();
+  }
 }
 
 /**
@@ -689,13 +776,38 @@ function updateTrayTooltipAndMenu() {
     }))
   ];
 
+  // 显示位置（屏幕四边停靠）子菜单
+  const dockSubmenu = DOCK_EDGES.map((d) => ({
+    label: d.label,
+    type: 'radio',
+    checked: store.settings.dockEdge === d.value,
+    click: () => {
+      store.setDockEdge(d.value);
+      hintCustomPos = null;
+      showBar(false);
+      syncHintWindowVisibility();
+      showToast(`显示位置已切换：${d.shortLabel}`);
+    }
+  }));
+
+  // 悬停触发边缘（支持自由选择四边）子菜单
+  const hoverEdgeSubmenu = HOVER_EDGES.map((h) => ({
+    label: h.label,
+    type: 'radio',
+    checked: store.settings.hoverEdge === h.value,
+    click: () => {
+      store.setHoverEdge(h.value);
+      showToast(`触发边缘已切换：${h.label}`);
+    }
+  }));
+
   const hoverSubmenu = TOP_HOVER_MODES.map((m) => ({
     label: m.label,
     type: 'radio',
     checked: store.settings.topHoverMode === m.value,
     click: () => {
       store.setTopHoverMode(m.value);
-      showToast(`已切换：${m.label}`);
+      showToast(`触发范围已切换：${m.label}`);
     }
   }));
 
@@ -737,8 +849,27 @@ function updateTrayTooltipAndMenu() {
     },
     { type: 'separator' },
     {
-      label: '顶边悬停触发区域',
+      label: '显示位置（停靠边）',
+      submenu: dockSubmenu
+    },
+    {
+      label: '悬停触发边缘',
+      submenu: hoverEdgeSubmenu
+    },
+    {
+      label: '悬停触发范围',
       submenu: hoverSubmenu
+    },
+    {
+      label: '隐藏时显示桌面小挂件',
+      type: 'checkbox',
+      checked: store.settings.showDesktopHint,
+      click: () => {
+        const next = !store.settings.showDesktopHint;
+        store.setShowDesktopHint(next);
+        syncHintWindowVisibility();
+        showToast(next ? '已开启隐藏态桌面小挂件' : '已隐藏桌面小挂件');
+      }
     },
     {
       label: '显示屏幕',
@@ -1025,6 +1156,105 @@ function registerIpcHandlers() {
     return store.settings.isWrapMode;
   });
 
+  // 切换显示位置（顶部/底部/左侧/右侧）并刷新窗口边界
+  ipcMain.handle('clipline:set-dock-edge', (_e, edge) => {
+    store.setDockEdge(edge);
+    hintCustomPos = null;
+    if (isBarVisible) syncBarFrameToTargetDisplay();
+    syncHintWindowVisibility();
+    const meta = DOCK_EDGES.find((d) => d.value === edge);
+    if (meta) showToast(`显示位置已切换：${meta.shortLabel}`);
+    return store.settings.dockEdge;
+  });
+
+  ipcMain.handle('clipline:set-hover-edge', (_e, edge) => {
+    store.setHoverEdge(edge);
+    const meta = HOVER_EDGES.find((h) => h.value === edge);
+    if (meta) showToast(`触发边缘已切换：${meta.label}`);
+    return store.settings.hoverEdge;
+  });
+
+  ipcMain.handle('clipline:set-show-desktop-hint', (_e, show) => {
+    store.setShowDesktopHint(show);
+    syncHintWindowVisibility();
+    showToast(store.settings.showDesktopHint ? '已开启隐藏态桌面小挂件' : '已隐藏桌面小挂件');
+    return store.settings.showDesktopHint;
+  });
+
+  // 隐藏态桌面小挂件交互：点击展开便签栏、基于主进程屏幕绝对坐标 1:1 跟手拖动、右键快捷菜单
+  ipcMain.on('clipline:hint-open-bar', () => {
+    showBar(true);
+  });
+
+  ipcMain.on('clipline:hint-drag-start', () => {
+    if (!hintWindow || hintWindow.isDestroyed()) return;
+    const b = hintWindow.getBounds();
+    const cursor = screen.getCursorScreenPoint();
+    hintDragAnchor = {
+      startCursorX: cursor.x,
+      startCursorY: cursor.y,
+      startWinX: b.x,
+      startWinY: b.y
+    };
+  });
+
+  ipcMain.on('clipline:hint-drag-move', () => {
+    if (!hintWindow || hintWindow.isDestroyed() || !hintDragAnchor) return;
+    const cursor = screen.getCursorScreenPoint();
+    const b = hintWindow.getBounds();
+    const wa = screen.getDisplayNearestPoint(cursor).workArea;
+    const rawX = hintDragAnchor.startWinX + (cursor.x - hintDragAnchor.startCursorX);
+    const rawY = hintDragAnchor.startWinY + (cursor.y - hintDragAnchor.startCursorY);
+    const nextX = Math.round(Math.min(Math.max(rawX, wa.x + 4), wa.x + wa.width - b.width - 4));
+    const nextY = Math.round(Math.min(Math.max(rawY, wa.y + 4), wa.y + wa.height - b.height - 4));
+    hintWindow.setPosition(nextX, nextY, false);
+    hintCustomPos = { x: nextX, y: nextY };
+  });
+
+  ipcMain.on('clipline:hint-drag-end', () => {
+    hintDragAnchor = null;
+  });
+
+  ipcMain.on('clipline:hint-context-menu', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const menu = Menu.buildFromTemplate([
+      { label: '打开便签栏', click: () => showBar(true) },
+      {
+        label: '新建便签',
+        click: () => {
+          showBar(true);
+          sendBarCommand('open-composer');
+        }
+      },
+      { type: 'separator' },
+      {
+        label: '显示位置',
+        submenu: DOCK_EDGES.map((d) => ({
+          label: d.label,
+          type: 'radio',
+          checked: store.settings.dockEdge === d.value,
+          click: () => {
+            store.setDockEdge(d.value);
+            hintCustomPos = null;
+            showBar(false);
+            syncHintWindowVisibility();
+            showToast(`显示位置已切换：${d.shortLabel}`);
+          }
+        }))
+      },
+      { type: 'separator' },
+      {
+        label: '隐藏桌面小挂件',
+        click: () => {
+          store.setShowDesktopHint(false);
+          syncHintWindowVisibility();
+          showToast('已隐藏桌面小挂件，可在托盘菜单重新开启');
+        }
+      }
+    ]);
+    menu.popup({ window: win || undefined });
+  });
+
   ipcMain.handle('clipline:set-panel-height', (_e, height) => {
     const clamped = store.setPanelHeight(
       Math.min(Math.max(Number(height) || MIN_PANEL_HEIGHT, MIN_PANEL_HEIGHT), MAX_PANEL_HEIGHT)
@@ -1178,5 +1408,8 @@ app.on('will-quit', () => {
   clearHoverTimers();
   clearBarAnimation();
   if (hoverPollTimer) clearInterval(hoverPollTimer);
+  if (hintWindow && !hintWindow.isDestroyed()) {
+    hintWindow.destroy();
+  }
   if (store) store.dispose();
 });

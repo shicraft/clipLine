@@ -28,6 +28,23 @@ final class TaskStore: ObservableObject {
             onLayoutChanged?()
         }
     }
+    @Published var dockEdge: DockEdge {
+        didSet {
+            UserDefaults.standard.set(dockEdge.rawValue, forKey: "ClipLine.dockEdge")
+            onLayoutChanged?()
+        }
+    }
+    @Published var hoverEdge: HoverEdge {
+        didSet {
+            UserDefaults.standard.set(hoverEdge.rawValue, forKey: "ClipLine.hoverEdge")
+        }
+    }
+    @Published var showDesktopHint: Bool {
+        didSet {
+            UserDefaults.standard.set(showDesktopHint, forKey: "ClipLine.showDesktopHint")
+            onDesktopHintChanged?(showDesktopHint)
+        }
+    }
     @Published var topHoverMode: TopHoverMode {
         didSet {
             UserDefaults.standard.set(topHoverMode.rawValue, forKey: "ClipLine.topHoverMode")
@@ -71,6 +88,7 @@ final class TaskStore: ObservableObject {
     var onPinStateChanged: ((Bool) -> Void)?
     var onPanelHeightChanged: ((CGFloat) -> Void)?
     var onLayoutChanged: (() -> Void)?
+    var onDesktopHintChanged: ((Bool) -> Void)?
     var onDisplayPreferenceChanged: (() -> Void)?
     var onReminderTriggered: ((TaskItem) -> Void)?
     var onOpenNoteWindow: ((UUID) -> Void)?
@@ -97,6 +115,75 @@ final class TaskStore: ObservableObject {
     func wrapColumns(forAvailableWidth availableWidth: CGFloat) -> Int {
         let spacing: CGFloat = 14
         return max(1, Int(floor((availableWidth + spacing) / (cardWidth + spacing))))
+    }
+
+    /// 计算当前布局与停靠边下的实际面板宽高（支持顶部/底部横向与左侧/右侧纵向）
+    func effectivePanelSize(forVisibleFrame visible: NSRect) -> NSSize {
+        if dockEdge.isVertical {
+            let baseW = max(230, cardWidth + 34)
+            guard isWrapMode else {
+                return NSSize(width: baseW, height: visible.height)
+            }
+            let menuH: CGFloat = isSearching ? 116 : 92
+            let availH = max(cardHeight + 10, visible.height - menuH - 36)
+            let rowsPerCol = max(1, Int(floor((availH + 12) / (cardHeight + 22))))
+            let displayedCount = max(1, showingHistory ? completedItems.count : activeItems.count)
+            let cols = (displayedCount + rowsPerCol - 1) / rowsPerCol
+            if cols <= 1 {
+                return NSSize(width: baseW, height: visible.height)
+            }
+            let neededW = CGFloat(cols) * cardWidth + CGFloat(cols - 1) * 14 + 34
+            let capW = max(baseW, floor(visible.width * 0.72))
+            return NSSize(width: min(neededW, capW), height: visible.height)
+        }
+        let h = effectivePanelHeight(forScreenWidth: visible.width, maxVisibleHeight: visible.height)
+        return NSSize(width: visible.width, height: h)
+    }
+
+    /// 评估光标是否命中当前配置的边缘悬停热区（支持四边触发与居中避角模式）
+    static func matchesHoverZone(
+        mouse: NSPoint,
+        screenFrame: NSRect,
+        dockEdge: DockEdge,
+        hoverEdge: HoverEdge,
+        mode: TopHoverMode
+    ) -> Bool {
+        guard mode != .disabled else { return false }
+        let edge = hoverEdge.resolved(with: dockEdge)
+        let threshold: CGFloat = 4
+        let progress: CGFloat
+        switch edge {
+        case .top:
+            guard mouse.x >= screenFrame.minX, mouse.x <= screenFrame.maxX,
+                  mouse.y >= screenFrame.maxY - threshold else { return false }
+            progress = (mouse.x - screenFrame.minX) / max(1, screenFrame.width)
+        case .bottom:
+            guard mouse.x >= screenFrame.minX, mouse.x <= screenFrame.maxX,
+                  mouse.y <= screenFrame.minY + threshold else { return false }
+            progress = (mouse.x - screenFrame.minX) / max(1, screenFrame.width)
+        case .left:
+            guard mouse.y >= screenFrame.minY, mouse.y <= screenFrame.maxY,
+                  mouse.x <= screenFrame.minX + threshold else { return false }
+            // macOS 坐标系原点在左下，翻转后 0=顶部、1=底部
+            progress = 1.0 - (mouse.y - screenFrame.minY) / max(1, screenFrame.height)
+        case .right:
+            guard mouse.y >= screenFrame.minY, mouse.y <= screenFrame.maxY,
+                  mouse.x >= screenFrame.maxX - threshold else { return false }
+            progress = 1.0 - (mouse.y - screenFrame.minY) / max(1, screenFrame.height)
+        }
+
+        switch mode {
+        case .safeCenter:
+            return progress >= 0.18 && progress <= 0.80
+        case .full:
+            return true
+        case .leftHalf:
+            return progress < 0.5
+        case .rightHalf:
+            return progress >= 0.5
+        case .disabled:
+            return false
+        }
     }
 
     /// 计算当前布局模式下的实际面板高度（单行为 panelHeight；换行按卡片行数自动撑高并限制上限）
@@ -150,6 +237,11 @@ final class TaskStore: ObservableObject {
         self.imagesDirectoryURL = baseDir.appendingPathComponent("images", isDirectory: true)
         self.isPinned = UserDefaults.standard.bool(forKey: "ClipLine.isPinned")
         self.isWrapMode = UserDefaults.standard.bool(forKey: "ClipLine.isWrapMode")
+        let savedDock = UserDefaults.standard.string(forKey: "ClipLine.dockEdge") ?? DockEdge.top.rawValue
+        self.dockEdge = DockEdge(rawValue: savedDock) ?? .top
+        let savedHoverEdge = UserDefaults.standard.string(forKey: "ClipLine.hoverEdge") ?? HoverEdge.followDock.rawValue
+        self.hoverEdge = HoverEdge(rawValue: savedHoverEdge) ?? .followDock
+        self.showDesktopHint = UserDefaults.standard.bool(forKey: "ClipLine.showDesktopHint")
         let savedHover = UserDefaults.standard.string(forKey: "ClipLine.topHoverMode") ?? TopHoverMode.full.rawValue
         self.topHoverMode = TopHoverMode(rawValue: savedHover) ?? .full
         let savedDisplayNum = UserDefaults.standard.object(forKey: "ClipLine.preferredDisplayID") as? NSNumber

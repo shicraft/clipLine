@@ -48,9 +48,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var panelController: FloatingPanelController!
     private var cancellables = Set<AnyCancellable>()
     private var launchAtLoginMenuItem: NSMenuItem?
+    private var desktopHintMenuItem: NSMenuItem?
     private var checkUpdateMenuItem: NSMenuItem?
     private var updateStatusBadge: String?
     private var updateManager: UpdateManager!
+    private var dockEdgeMenuItems: [DockEdge: NSMenuItem] = [:]
+    private var hoverEdgeMenuItems: [HoverEdge: NSMenuItem] = [:]
     private var hoverModeMenuItems: [TopHoverMode: NSMenuItem] = [:]
     private var displaySubmenu: NSMenu?
 
@@ -123,7 +126,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         menu.addItem(NSMenuItem(title: "查看已完成历史", action: #selector(openHistory), keyEquivalent: ""))
         menu.addItem(.separator())
 
-        // 顶边悬停热区子菜单（避免与 Tendedero 冲突）
+        // 显示位置（屏幕四边停靠）子菜单
+        let dockMenu = NSMenu()
+        for edge in DockEdge.allCases {
+            let item = NSMenuItem(title: edge.label, action: #selector(selectDockEdge(_:)), keyEquivalent: "")
+            item.representedObject = edge.rawValue
+            item.target = self
+            item.state = (store.dockEdge == edge) ? .on : .off
+            dockMenu.addItem(item)
+            dockEdgeMenuItems[edge] = item
+        }
+        let dockParent = NSMenuItem(title: "显示位置（停靠边）", action: nil, keyEquivalent: "")
+        dockParent.submenu = dockMenu
+        menu.addItem(dockParent)
+
+        // 悬停触发边缘（支持自由选择四边）子菜单
+        let hoverEdgeMenu = NSMenu()
+        for edge in HoverEdge.allCases {
+            let item = NSMenuItem(title: edge.label, action: #selector(selectHoverEdge(_:)), keyEquivalent: "")
+            item.representedObject = edge.rawValue
+            item.target = self
+            item.state = (store.hoverEdge == edge) ? .on : .off
+            hoverEdgeMenu.addItem(item)
+            hoverEdgeMenuItems[edge] = item
+        }
+        let hoverEdgeParent = NSMenuItem(title: "悬停触发边缘", action: nil, keyEquivalent: "")
+        hoverEdgeParent.submenu = hoverEdgeMenu
+        menu.addItem(hoverEdgeParent)
+
+        // 悬停触发热区范围子菜单（避开角落按钮与多工具防冲突）
         let hoverMenu = NSMenu()
         for mode in TopHoverMode.allCases {
             let item = NSMenuItem(title: mode.label, action: #selector(selectHoverMode(_:)), keyEquivalent: "")
@@ -133,9 +164,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             hoverMenu.addItem(item)
             hoverModeMenuItems[mode] = item
         }
-        let hoverParent = NSMenuItem(title: "顶边悬停触发区域", action: nil, keyEquivalent: "")
+        let hoverParent = NSMenuItem(title: "悬停触发范围", action: nil, keyEquivalent: "")
         hoverParent.submenu = hoverMenu
         menu.addItem(hoverParent)
+
+        // 隐藏时显示可爱桌面小挂件开关
+        let hintItem = NSMenuItem(title: "隐藏时显示桌面小挂件", action: #selector(toggleDesktopHint), keyEquivalent: "")
+        hintItem.state = store.showDesktopHint ? .on : .off
+        menu.addItem(hintItem)
+        desktopHintMenuItem = hintItem
 
         // 指定显示器子菜单（每次展开时动态刷新当前连接的屏幕）
         let displayMenu = NSMenu()
@@ -204,6 +241,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc private func openHistory() {
         store.showingHistory = true
         panelController.showPanel(activate: true)
+    }
+
+    @objc private func selectDockEdge(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let edge = DockEdge(rawValue: raw) else { return }
+        store.dockEdge = edge
+        for (e, item) in dockEdgeMenuItems {
+            item.state = (e == edge) ? .on : .off
+        }
+        panelController.showPanel(activate: false)
+        store.showToast("显示位置已切换：\(edge.shortLabel)")
+    }
+
+    @objc private func selectHoverEdge(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let edge = HoverEdge(rawValue: raw) else { return }
+        store.hoverEdge = edge
+        for (e, item) in hoverEdgeMenuItems {
+            item.state = (e == edge) ? .on : .off
+        }
+        store.showToast("触发边缘已切换：\(edge.label)")
+    }
+
+    @objc private func toggleDesktopHint() {
+        store.showDesktopHint.toggle()
+        desktopHintMenuItem?.state = store.showDesktopHint ? .on : .off
+        store.showToast(store.showDesktopHint ? "已开启隐藏态桌面小挂件" : "已隐藏桌面小挂件")
     }
 
     @objc private func selectHoverMode(_ sender: NSMenuItem) {
@@ -365,6 +429,14 @@ func runSelfTests() {
     let twoRowHeight = store.effectivePanelHeight(forScreenWidth: 400, maxVisibleHeight: 900)
     assert(twoRowHeight > store.panelHeight)
     assert(twoRowHeight <= floor(900 * 0.78))
+
+    // 四边悬停触发热区与居中避角验证
+    let mockScreen = NSRect(x: 0, y: 0, width: 1600, height: 1000)
+    assert(TaskStore.matchesHoverZone(mouse: NSPoint(x: 800, y: 998), screenFrame: mockScreen, dockEdge: .top, hoverEdge: .followDock, mode: .safeCenter))
+    assert(!TaskStore.matchesHoverZone(mouse: NSPoint(x: 1580, y: 998), screenFrame: mockScreen, dockEdge: .top, hoverEdge: .followDock, mode: .safeCenter))
+    assert(TaskStore.matchesHoverZone(mouse: NSPoint(x: 800, y: 2), screenFrame: mockScreen, dockEdge: .top, hoverEdge: .bottom, mode: .full))
+    assert(TaskStore.matchesHoverZone(mouse: NSPoint(x: 2, y: 500), screenFrame: mockScreen, dockEdge: .left, hoverEdge: .followDock, mode: .full))
+    assert(TaskStore.matchesHoverZone(mouse: NSPoint(x: 1598, y: 500), screenFrame: mockScreen, dockEdge: .right, hoverEdge: .followDock, mode: .safeCenter))
 
     // 自动更新版本号比较与 macOS 附件匹配验证
     assert(UpdateManager.isVersionNewer("v1.0.2", than: "1.0.1"))

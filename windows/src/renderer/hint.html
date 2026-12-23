@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ClipLine 小挂件</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+        user-select: none;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+        font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+      }
+      .hint-stage {
+        position: relative;
+        width: 68px;
+        height: 70px;
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+        padding-top: 10px;
+        cursor: pointer;
+      }
+      .bean-wrap {
+        position: relative;
+        width: 50px;
+        height: 50px;
+        animation: beanFloat 3.4s ease-in-out infinite;
+        transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .hint-stage:hover .bean-wrap {
+        transform: scale(1.08) rotate(-3deg);
+      }
+      .hint-stage.dragging .bean-wrap {
+        animation: none;
+        transform: scale(1.05);
+        cursor: grabbing;
+      }
+      @keyframes beanFloat {
+        0%,
+        100% {
+          transform: translateY(0px);
+        }
+        50% {
+          transform: translateY(-2.5px);
+        }
+      }
+      /* 头顶迷你木夹子 */
+      .mini-pin {
+        position: absolute;
+        top: -8px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 9px;
+        height: 19px;
+        border-radius: 2.2px;
+        border: 0.5px solid rgba(0, 0, 0, 0.32);
+        box-shadow: 0.5px 2px 4px rgba(0, 0, 0, 0.48);
+        z-index: 4;
+      }
+      .mini-pin[data-priority='normal'] {
+        background: linear-gradient(90deg, rgb(199, 156, 110) 0%, rgba(199, 156, 110, 0.92) 55%, rgb(143, 105, 66) 100%);
+      }
+      .mini-pin[data-priority='medium'] {
+        background: linear-gradient(90deg, rgb(235, 153, 56) 0%, rgba(235, 153, 56, 0.92) 55%, rgb(173, 102, 28) 100%);
+      }
+      .mini-pin[data-priority='urgent'] {
+        background: linear-gradient(90deg, rgb(227, 79, 74) 0%, rgba(227, 79, 74, 0.92) 55%, rgb(161, 43, 41) 100%);
+      }
+      .mini-pin::before {
+        content: '';
+        position: absolute;
+        left: -0.5px;
+        right: -0.5px;
+        top: 8px;
+        height: 2px;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.72), rgba(0, 0, 0, 0.36));
+      }
+      /* 圆润可爱的团子身体 */
+      .bean-body {
+        width: 50px;
+        height: 50px;
+        border-radius: 16px;
+        background: linear-gradient(145deg, rgb(44, 49, 59), rgb(30, 33, 41));
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 5px 14px rgba(0, 0, 0, 0.42);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        padding-top: 5px;
+      }
+      .bean-body.due {
+        border: 1.5px solid rgb(240, 86, 82);
+        box-shadow: 0 0 12px rgba(240, 86, 82, 0.45), 0 5px 14px rgba(0, 0, 0, 0.42);
+      }
+      .eyes {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        height: 7px;
+      }
+      .eye {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.95);
+        position: relative;
+        transition: transform 0.08s ease;
+      }
+      .eye::after {
+        content: '';
+        position: absolute;
+        width: 2.5px;
+        height: 2.5px;
+        border-radius: 50%;
+        background: rgb(34, 38, 52);
+        right: 1px;
+        bottom: 1.2px;
+      }
+      .bean-body.blinking .eye {
+        transform: scaleY(0.2);
+      }
+      .cheeks-row {
+        position: relative;
+        width: 30px;
+        height: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .cheek {
+        width: 6.5px;
+        height: 3.2px;
+        border-radius: 999px;
+        background: rgba(250, 143, 158, 0.56);
+      }
+      .smile {
+        position: absolute;
+        left: 50%;
+        top: 0;
+        transform: translateX(-50%);
+        width: 8px;
+        height: 4.5px;
+        border-bottom: 1.5px solid rgba(255, 255, 255, 0.78);
+        border-radius: 0 0 8px 8px;
+      }
+      /* 右上角待办计数/到期提醒徽标 */
+      .badge {
+        position: absolute;
+        top: 4px;
+        right: 4px;
+        min-width: 17px;
+        height: 17px;
+        padding: 0 4.5px;
+        border-radius: 999px;
+        background: #3b82f6;
+        border: 1.5px solid #1b1d24;
+        color: #fff;
+        font-size: 9.5px;
+        font-weight: 700;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        z-index: 6;
+      }
+      .badge.visible {
+        display: inline-flex;
+      }
+      .badge.due {
+        background: rgb(235, 77, 72);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="hintStage" class="hint-stage" title="ClipLine · 点击展开，拖动可移动，右键更多">
+      <div class="bean-wrap">
+        <div id="miniPin" class="mini-pin" data-priority="normal"></div>
+        <div id="beanBody" class="bean-body">
+          <div class="eyes">
+            <span class="eye"></span>
+            <span class="eye"></span>
+          </div>
+          <div class="cheeks-row">
+            <span class="cheek"></span>
+            <span class="smile"></span>
+            <span class="cheek"></span>
+          </div>
+        </div>
+      </div>
+      <span id="hintBadge" class="badge"></span>
+    </div>
+    <script src="./hint.js"></script>
+  </body>
+</html>

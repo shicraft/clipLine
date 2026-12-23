@@ -635,6 +635,10 @@ struct NoteDetailWindowView: View {
 final class FloatingPanelController {
     let store: TaskStore
     private let panel: KeyablePanel
+    private var hintPanel: KeyablePanel?
+    private var hintCustomOrigin: NSPoint?
+    private var hintDragStartMouse: NSPoint?
+    private var hintDragStartOrigin: NSPoint?
     private var noteWindows: [UUID: KeyablePanel] = [:]
 
     private var isVisible = false
@@ -687,9 +691,15 @@ final class FloatingPanelController {
 
         store.onLayoutChanged = { [weak self] in
             self?.updatePanelFrame(animated: true)
+            self?.syncHintPanelVisibility()
+        }
+
+        store.onDesktopHintChanged = { [weak self] _ in
+            self?.syncHintPanelVisibility()
         }
 
         store.onDisplayPreferenceChanged = { [weak self] in
+            self?.hintCustomOrigin = nil
             self?.showPanel(activate: false)
         }
 
@@ -718,6 +728,7 @@ final class FloatingPanelController {
         registerGlobalHotKey()
 
         showPanel(activate: false)
+        syncHintPanelVisibility()
         if !store.isPinned {
             scheduleHideIfNeeded(delay: 3.0)
         }
@@ -738,19 +749,13 @@ final class FloatingPanelController {
         store.resolveTargetScreen()
     }
 
-    private func currentPanelHeight(on screen: NSScreen) -> CGFloat {
-        store.effectivePanelHeight(
-            forScreenWidth: screen.visibleFrame.width,
-            maxVisibleHeight: screen.visibleFrame.height
-        )
-    }
-
     private func updatePanelFrame(animated: Bool) {
         guard isVisible else { return }
         let screen = panel.screen ?? targetScreen()
         let target = shownFrame(on: screen)
         guard abs(panel.frame.height - target.height) > 0.5
             || abs(panel.frame.width - target.width) > 0.5
+            || abs(panel.frame.origin.x - target.origin.x) > 0.5
             || abs(panel.frame.origin.y - target.origin.y) > 0.5 else { return }
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
@@ -765,24 +770,127 @@ final class FloatingPanelController {
 
     private func shownFrame(on screen: NSScreen) -> NSRect {
         let visible = screen.visibleFrame
-        let h = currentPanelHeight(on: screen)
-        return NSRect(
-            x: visible.minX,
-            y: visible.maxY - h,
-            width: visible.width,
-            height: h
-        )
+        let size = store.effectivePanelSize(forVisibleFrame: visible)
+        switch store.dockEdge {
+        case .top:
+            return NSRect(x: visible.minX, y: visible.maxY - size.height, width: size.width, height: size.height)
+        case .bottom:
+            return NSRect(x: visible.minX, y: visible.minY, width: size.width, height: size.height)
+        case .left:
+            return NSRect(x: visible.minX, y: visible.minY, width: size.width, height: size.height)
+        case .right:
+            return NSRect(x: visible.maxX - size.width, y: visible.minY, width: size.width, height: size.height)
+        }
     }
 
     private func hiddenFrame(on screen: NSScreen) -> NSRect {
-        let visible = screen.visibleFrame
-        let h = currentPanelHeight(on: screen)
-        return NSRect(
-            x: visible.minX,
-            y: visible.maxY,
-            width: visible.width,
-            height: h
+        let shown = shownFrame(on: screen)
+        switch store.dockEdge {
+        case .top:
+            return NSRect(x: shown.minX, y: screen.visibleFrame.maxY, width: shown.width, height: shown.height)
+        case .bottom:
+            return NSRect(x: shown.minX, y: screen.visibleFrame.minY - shown.height, width: shown.width, height: shown.height)
+        case .left:
+            return NSRect(x: screen.visibleFrame.minX - shown.width, y: shown.minY, width: shown.width, height: shown.height)
+        case .right:
+            return NSRect(x: screen.visibleFrame.maxX, y: shown.minY, width: shown.width, height: shown.height)
+        }
+    }
+
+    /// 懒创建并同步隐藏态可爱桌面小挂件窗口
+    private func ensureHintPanel() -> KeyablePanel {
+        if let existing = hintPanel {
+            return existing
+        }
+        let hintSize = NSSize(width: 64, height: 66)
+        let hp = KeyablePanel(
+            contentRect: NSRect(origin: defaultHintOrigin(size: hintSize), size: hintSize),
+            styleMask: [.nonactivatingPanel, .borderless],
+            backing: .buffered,
+            defer: false
         )
+        hp.level = .floating
+        hp.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        hp.isOpaque = false
+        hp.backgroundColor = .clear
+        hp.hasShadow = false
+        hp.hidesOnDeactivate = false
+        hp.isMovableByWindowBackground = false
+
+        let view = DesktopHintView(
+            store: store,
+            onOpenBar: { [weak self] in
+                self?.showPanel(activate: true)
+            },
+            onNewTask: { [weak self] in
+                self?.showPanel(activate: true)
+                self?.store.isQuickAdding = true
+            },
+            onHideHint: { [weak self] in
+                self?.store.showDesktopHint = false
+                self?.store.showToast("已隐藏桌面小挂件，可在状态栏菜单重新开启")
+            },
+            onDragStart: { [weak self] in
+                guard let self, let hp = self.hintPanel else { return }
+                self.hintDragStartMouse = NSEvent.mouseLocation
+                self.hintDragStartOrigin = hp.frame.origin
+            },
+            onDragMove: { [weak self] in
+                self?.updateHintPanelDrag()
+            },
+            onDragEnd: { [weak self] in
+                self?.hintDragStartMouse = nil
+                self?.hintDragStartOrigin = nil
+            }
+        )
+        hp.contentView = NSHostingView(rootView: view)
+        hintPanel = hp
+        return hp
+    }
+
+    private func defaultHintOrigin(size: NSSize) -> NSPoint {
+        let v = targetScreen().visibleFrame
+        switch store.dockEdge {
+        case .top:
+            return NSPoint(x: v.maxX - size.width - 28, y: v.maxY - size.height - 16)
+        case .bottom:
+            return NSPoint(x: v.maxX - size.width - 28, y: v.minY + 18)
+        case .left:
+            return NSPoint(x: v.minX + 16, y: v.midY - size.height / 2)
+        case .right:
+            return NSPoint(x: v.maxX - size.width - 16, y: v.midY - size.height / 2)
+        }
+    }
+
+    /// 基于屏幕绝对光标位移 1:1 跟手移动桌面小挂件（无窗口坐标系反馈抖动）
+    private func updateHintPanelDrag() {
+        guard let hp = hintPanel,
+              let startMouse = hintDragStartMouse,
+              let startOrigin = hintDragStartOrigin else { return }
+        let cur = NSEvent.mouseLocation
+        let targetScreen = NSScreen.screens.first(where: { NSMouseInRect(cur, $0.frame, false) }) ?? hp.screen ?? self.targetScreen()
+        let v = targetScreen.visibleFrame
+        let rawX = startOrigin.x + (cur.x - startMouse.x)
+        let rawY = startOrigin.y + (cur.y - startMouse.y)
+        let clamped = NSPoint(
+            x: min(max(rawX, v.minX + 6), v.maxX - hp.frame.width - 6),
+            y: min(max(rawY, v.minY + 6), v.maxY - hp.frame.height - 6)
+        )
+        hp.setFrameOrigin(clamped)
+        hintCustomOrigin = clamped
+    }
+
+    private func syncHintPanelVisibility() {
+        let shouldShow = store.showDesktopHint && !isVisible
+        if shouldShow {
+            let hp = ensureHintPanel()
+            let origin = hintCustomOrigin ?? defaultHintOrigin(size: hp.frame.size)
+            hp.setFrameOrigin(origin)
+            hp.alphaValue = 1
+            hp.orderFrontRegardless()
+        } else {
+            hintPanel?.orderOut(nil)
+        }
     }
 
     func showPanel(activate: Bool) {
@@ -797,6 +905,7 @@ final class FloatingPanelController {
             panel.alphaValue = 0
             panel.orderFrontRegardless()
             isVisible = true
+            syncHintPanelVisibility()
 
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.24
@@ -840,6 +949,7 @@ final class FloatingPanelController {
             Task { @MainActor in
                 guard let self, !self.isVisible else { return }
                 self.panel.orderOut(nil)
+                self.syncHintPanelVisibility()
             }
         })
     }
@@ -874,16 +984,13 @@ final class FloatingPanelController {
     }
 
     private func isInHoverTriggerZone(mouse: NSPoint, screen: NSScreen) -> Bool {
-        guard mouse.x >= screen.frame.minX,
-              mouse.x <= screen.frame.maxX,
-              mouse.y >= screen.frame.maxY - 4 else { return false }
-        let midX = screen.frame.midX
-        switch store.topHoverMode {
-        case .full: return true
-        case .leftHalf: return mouse.x < midX
-        case .rightHalf: return mouse.x >= midX
-        case .disabled: return false
-        }
+        TaskStore.matchesHoverZone(
+            mouse: mouse,
+            screenFrame: screen.frame,
+            dockEdge: store.dockEdge,
+            hoverEdge: store.hoverEdge,
+            mode: store.topHoverMode
+        )
     }
 
     private func handleMouseMoved() {
@@ -898,18 +1005,15 @@ final class FloatingPanelController {
                         self?.showPanel(activate: false)
                     }
                     hoverShowWorkItem = work
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
                 }
             } else {
                 hoverShowWorkItem?.cancel()
                 hoverShowWorkItem = nil
             }
         } else if !store.isPinned && !store.hasActiveInteraction {
-            let safeRect = panel.frame.insetBy(dx: -16, dy: -26)
-            let inTopEdge = mouse.x >= screen.frame.minX
-                && mouse.x <= screen.frame.maxX
-                && mouse.y >= screen.visibleFrame.maxY - currentPanelHeight(on: screen) - 26
-            if NSMouseInRect(mouse, safeRect, false) || inTopEdge {
+            let safeRect = panel.frame.insetBy(dx: -20, dy: -20)
+            if NSMouseInRect(mouse, safeRect, false) || isInHoverTriggerZone(mouse: mouse, screen: screen) {
                 hoverHideWorkItem?.cancel()
                 hoverHideWorkItem = nil
             } else {

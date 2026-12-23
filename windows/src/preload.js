@@ -70,6 +70,16 @@ contextBridge.exposeInMainWorld('clipline', {
   setPinned: (pinned) => ipcRenderer.invoke('clipline:set-pinned', pinned),
   // 切换单行 / 超出屏幕自动换行模式
   setWrapMode: (wrap) => ipcRenderer.invoke('clipline:set-wrap-mode', wrap),
+  // 切换停靠边、悬停触发边与桌面小挂件显示配置
+  setDockEdge: (edge) => ipcRenderer.invoke('clipline:set-dock-edge', edge),
+  setHoverEdge: (edge) => ipcRenderer.invoke('clipline:set-hover-edge', edge),
+  setShowDesktopHint: (show) => ipcRenderer.invoke('clipline:set-show-desktop-hint', show),
+  // 隐藏态可爱桌面小挂件交互（点击展开、基于屏幕绝对坐标跟手拖动、右键快捷菜单）
+  openBarFromHint: () => ipcRenderer.send('clipline:hint-open-bar'),
+  startHintDrag: () => ipcRenderer.send('clipline:hint-drag-start'),
+  moveHintDrag: () => ipcRenderer.send('clipline:hint-drag-move'),
+  endHintDrag: () => ipcRenderer.send('clipline:hint-drag-end'),
+  openHintMenu: () => ipcRenderer.send('clipline:hint-context-menu'),
   setPanelHeight: (height) => ipcRenderer.invoke('clipline:set-panel-height', height),
   selectDisplay: (id, name) => ipcRenderer.invoke('clipline:select-display', { id, name }),
   setTopHoverMode: (mode) => ipcRenderer.invoke('clipline:set-top-hover-mode', mode),

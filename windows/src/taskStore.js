@@ -8,12 +8,30 @@ const MIN_PANEL_HEIGHT = 196;
 const MAX_PANEL_HEIGHT = 460;
 const DEFAULT_PANEL_HEIGHT = 204;
 
-// 顶边悬停热区模式定义（避免与其它顶部工具冲突）
+// 便签栏停靠显示位置定义（支持屏幕四边任意区域）
+const DOCK_EDGES = [
+  { value: 'top', label: '顶部（默认）', shortLabel: '顶部' },
+  { value: 'bottom', label: '底部', shortLabel: '底部' },
+  { value: 'left', label: '左侧', shortLabel: '左侧' },
+  { value: 'right', label: '右侧', shortLabel: '右侧' }
+];
+
+// 鼠标悬停触发边缘定义（默认跟随显示位置，也可自由指定任意一边）
+const HOVER_EDGES = [
+  { value: 'followDock', label: '跟随显示位置（默认）' },
+  { value: 'top', label: '屏幕顶边' },
+  { value: 'bottom', label: '屏幕底边' },
+  { value: 'left', label: '屏幕左边' },
+  { value: 'right', label: '屏幕右边' }
+];
+
+// 边缘悬停触发热区范围定义（居中模式避开 Windows 浏览器右上角关闭按钮）
 const TOP_HOVER_MODES = [
-  { value: 'full', label: '顶边全宽触发（默认）' },
-  { value: 'leftHalf', label: '仅顶边左半区触发' },
-  { value: 'rightHalf', label: '仅顶边右半区触发' },
-  { value: 'disabled', label: '关闭悬停（仅 Ctrl+Alt+N 唤出）' }
+  { value: 'safeCenter', label: '居中触发（避开关闭按钮，推荐）' },
+  { value: 'full', label: '整边触发（顶边自动避开关闭按钮）' },
+  { value: 'leftHalf', label: '前半区触发（左半/上半）' },
+  { value: 'rightHalf', label: '后半区触发（右半/下半）' },
+  { value: 'disabled', label: '关闭悬停（仅 Ctrl+Alt+N / 小挂件唤出）' }
 ];
 
 // 任务优先级配置：决定木夹子配色与点击循环顺序
@@ -236,7 +254,14 @@ class TaskStore {
       isPinned: false,
       // 单行/换行模式开关（false=单行横向滚动，true=超出屏幕自动换行）
       isWrapMode: false,
-      topHoverMode: 'full',
+      // 便签栏停靠边（top / bottom / left / right）
+      dockEdge: 'top',
+      // 悬停触发边缘（followDock / top / bottom / left / right）
+      hoverEdge: 'followDock',
+      // Windows 默认采用居中避角模式，避免在顶边停靠时遮挡浏览器右上角关闭按钮
+      topHoverMode: 'safeCenter',
+      // Windows 托盘易折叠，默认在便签栏隐藏时显示可爱的桌面小挂件
+      showDesktopHint: true,
       preferredDisplayID: null,
       preferredDisplayName: null,
       panelHeight: DEFAULT_PANEL_HEIGHT
@@ -268,6 +293,58 @@ class TaskStore {
       if (byName >= 0) return byName;
     }
     return null;
+  }
+
+  /**
+   * 评估光标是否命中当前配置的边缘悬停热区（支持四边触发，且在 Windows 顶边自动避开右上角浏览器关闭按钮）
+   */
+  static matchesHoverZone(mouse, screenBounds, { dockEdge = 'top', hoverEdge = 'followDock', mode = 'safeCenter', isWindows = true } = {}) {
+    if (!mouse || !screenBounds || mode === 'disabled') return false;
+    const edge = hoverEdge === 'followDock' ? dockEdge : hoverEdge;
+    const threshold = 4;
+    let progress = 0;
+
+    if (edge === 'top') {
+      if (mouse.x < screenBounds.x || mouse.x > screenBounds.x + screenBounds.width || mouse.y > screenBounds.y + threshold) {
+        return false;
+      }
+      // Windows 顶边无系统状态栏，右上角 165px 留给最大化窗口的最小化/最大化/关闭按钮
+      if (isWindows && mouse.x >= screenBounds.x + screenBounds.width - 165) {
+        return false;
+      }
+      progress = (mouse.x - screenBounds.x) / Math.max(1, screenBounds.width);
+    } else if (edge === 'bottom') {
+      if (
+        mouse.x < screenBounds.x ||
+        mouse.x > screenBounds.x + screenBounds.width ||
+        mouse.y < screenBounds.y + screenBounds.height - threshold
+      ) {
+        return false;
+      }
+      progress = (mouse.x - screenBounds.x) / Math.max(1, screenBounds.width);
+    } else if (edge === 'left') {
+      if (mouse.y < screenBounds.y || mouse.y > screenBounds.y + screenBounds.height || mouse.x > screenBounds.x + threshold) {
+        return false;
+      }
+      progress = (mouse.y - screenBounds.y) / Math.max(1, screenBounds.height);
+    } else if (edge === 'right') {
+      if (
+        mouse.y < screenBounds.y ||
+        mouse.y > screenBounds.y + screenBounds.height ||
+        mouse.x < screenBounds.x + screenBounds.width - threshold
+      ) {
+        return false;
+      }
+      progress = (mouse.y - screenBounds.y) / Math.max(1, screenBounds.height);
+    } else {
+      return false;
+    }
+
+    if (mode === 'safeCenter') return progress >= 0.18 && progress <= 0.80;
+    if (mode === 'full') return true;
+    if (mode === 'leftHalf') return progress < 0.5;
+    if (mode === 'rightHalf') return progress >= 0.5;
+    return false;
   }
 
   /**
@@ -421,6 +498,65 @@ class TaskStore {
     const needed = rows * rowHeight + (rows - 1) * rowSpacing + 26;
     const cap = Math.max(this.settings.panelHeight, Math.floor(maxVisibleHeight * 0.78));
     return Math.min(needed, cap);
+  }
+
+  /**
+   * 更新便签栏停靠显示位置（顶部 / 底部 / 左侧 / 右侧）
+   */
+  setDockEdge(edge) {
+    if (!DOCK_EDGES.some((d) => d.value === edge)) return;
+    this.settings.dockEdge = edge;
+    this.saveSettings();
+    this.emitChange();
+  }
+
+  /**
+   * 更新悬停触发边缘（跟随显示位置 / 屏幕四边）
+   */
+  setHoverEdge(edge) {
+    if (!HOVER_EDGES.some((h) => h.value === edge)) return;
+    this.settings.hoverEdge = edge;
+    this.saveSettings();
+    this.emitChange();
+  }
+
+  /**
+   * 更新便签栏隐藏时是否显示可爱桌面小挂件
+   */
+  setShowDesktopHint(show) {
+    this.settings.showDesktopHint = Boolean(show);
+    this.saveSettings();
+    this.emitChange();
+  }
+
+  /**
+   * 计算当前停靠边与布局模式下的面板宽高（支持顶/底横向与左/右纵向多列）
+   */
+  effectivePanelSize(screenWidth, maxVisibleHeight, viewCtx = {}) {
+    const isVertical = this.settings.dockEdge === 'left' || this.settings.dockEdge === 'right';
+    if (isVertical) {
+      const cardHeight = Math.max(154, this.settings.panelHeight - 36);
+      const cardWidth = Math.min(310, Math.round(cardHeight * 1.08));
+      const baseW = Math.max(230, cardWidth + 34);
+      if (!this.settings.isWrapMode) {
+        return { width: baseW, height: maxVisibleHeight };
+      }
+      const menuH = viewCtx.isSearching ? 120 : 94;
+      const availH = Math.max(cardHeight + 10, maxVisibleHeight - menuH - 36);
+      const rowsPerCol = Math.max(1, Math.floor((availH + 12) / (cardHeight + 22)));
+      const list = viewCtx.showingHistory
+        ? this.getCompletedItems(viewCtx.searchQuery || '')
+        : this.getActiveItems(viewCtx.searchQuery || '');
+      const cols = Math.ceil(Math.max(1, list.length) / rowsPerCol);
+      if (cols <= 1) {
+        return { width: baseW, height: maxVisibleHeight };
+      }
+      const neededW = cols * cardWidth + (cols - 1) * 14 + 34;
+      const capW = Math.max(baseW, Math.floor(screenWidth * 0.72));
+      return { width: Math.min(neededW, capW), height: maxVisibleHeight };
+    }
+    const height = this.effectivePanelHeight(screenWidth, maxVisibleHeight, viewCtx);
+    return { width: screenWidth, height };
   }
 
   /**
@@ -887,8 +1023,17 @@ class TaskStore {
       const saved = JSON.parse(fs.readFileSync(this.settingsFilePath, 'utf8'));
       if (!saved || typeof saved !== 'object') return;
       this.settings.isPinned = Boolean(saved.isPinned);
-      // 恢复单行/换行偏好设置
+      // 恢复单行/换行、停靠边、触发边缘与桌面小挂件开关设置
       this.settings.isWrapMode = Boolean(saved.isWrapMode);
+      if (DOCK_EDGES.some((d) => d.value === saved.dockEdge)) {
+        this.settings.dockEdge = saved.dockEdge;
+      }
+      if (HOVER_EDGES.some((h) => h.value === saved.hoverEdge)) {
+        this.settings.hoverEdge = saved.hoverEdge;
+      }
+      if (typeof saved.showDesktopHint === 'boolean') {
+        this.settings.showDesktopHint = saved.showDesktopHint;
+      }
       if (TOP_HOVER_MODES.some((m) => m.value === saved.topHoverMode)) {
         this.settings.topHoverMode = saved.topHoverMode;
       }
@@ -963,6 +1108,8 @@ module.exports = {
   MIN_PANEL_HEIGHT,
   MAX_PANEL_HEIGHT,
   DEFAULT_PANEL_HEIGHT,
+  DOCK_EDGES,
+  HOVER_EDGES,
   TOP_HOVER_MODES,
   PRIORITY_META,
   formatShortTime,

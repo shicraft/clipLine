@@ -1,6 +1,6 @@
 {
   "name": "clipline-windows",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "author": "ClipLine",
   "description": "ClipLine — 顶部木夹子临时任务悬浮便签栏（Windows 版）",
   "main": "src/main.js",

@@ -141,9 +141,12 @@ function runSelfTests() {
     store.removeImage(t1.id);
     assert.strictEqual(fs.existsSync(imgPath), false, '移除图片时应同步删除本地文件');
 
-    // 8. 持久化重载与设置恢复验证（含单行/换行偏好与子步骤顺序）
+    // 8. 持久化重载与设置恢复验证（含单行/换行、四边停靠、触发边缘与桌面小挂件偏好）
     store.setPinned(true);
     store.setWrapMode(true);
+    store.setDockEdge('right');
+    store.setHoverEdge('bottom');
+    store.setShowDesktopHint(false);
     store.setTopHoverMode('rightHalf');
     store.setPanelHeight(320);
     const reloaded = new TaskStore({ storageDirectory: tempDir, enableTimer: false });
@@ -154,10 +157,40 @@ function runSelfTests() {
     );
     assert.strictEqual(reloaded.settings.isPinned, true);
     assert.strictEqual(reloaded.settings.isWrapMode, true);
+    assert.strictEqual(reloaded.settings.dockEdge, 'right');
+    assert.strictEqual(reloaded.settings.hoverEdge, 'bottom');
+    assert.strictEqual(reloaded.settings.showDesktopHint, false);
     assert.strictEqual(reloaded.settings.topHoverMode, 'rightHalf');
     assert.strictEqual(reloaded.settings.panelHeight, 320);
 
-    // 验证单行 / 换行模式下面板高度计算（窄屏 2 张卡片应撑高且不超过 78% 上限）
+    // 验证四边悬停触发热区与 Windows 顶边右上角关闭按钮保护
+    const mockBounds = { x: 0, y: 0, width: 1920, height: 1080 };
+    assert.strictEqual(
+      TaskStore.matchesHoverZone({ x: 960, y: 2 }, mockBounds, { dockEdge: 'top', hoverEdge: 'followDock', mode: 'safeCenter', isWindows: true }),
+      true
+    );
+    assert.strictEqual(
+      TaskStore.matchesHoverZone({ x: 1890, y: 2 }, mockBounds, { dockEdge: 'top', hoverEdge: 'followDock', mode: 'full', isWindows: true }),
+      false
+    );
+    assert.strictEqual(
+      TaskStore.matchesHoverZone({ x: 960, y: 1078 }, mockBounds, { dockEdge: 'top', hoverEdge: 'bottom', mode: 'full', isWindows: true }),
+      true
+    );
+    assert.strictEqual(
+      TaskStore.matchesHoverZone({ x: 2, y: 540 }, mockBounds, { dockEdge: 'left', hoverEdge: 'followDock', mode: 'safeCenter', isWindows: true }),
+      true
+    );
+    assert.strictEqual(
+      TaskStore.matchesHoverZone({ x: 1918, y: 540 }, mockBounds, { dockEdge: 'right', hoverEdge: 'followDock', mode: 'safeCenter', isWindows: true }),
+      true
+    );
+
+    // 验证侧边停靠尺寸与单行/换行高度计算
+    const rightSize = reloaded.effectivePanelSize(1920, 1040);
+    assert.strictEqual(rightSize.height, 1040);
+    assert.ok(rightSize.width >= 230, '侧边停靠宽度应至少容纳一列卡片');
+    reloaded.setDockEdge('top');
     reloaded.setWrapMode(false);
     assert.strictEqual(reloaded.effectivePanelHeight(500, 900), reloaded.settings.panelHeight);
     reloaded.setWrapMode(true);
