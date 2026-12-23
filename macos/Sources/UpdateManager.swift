@@ -178,6 +178,63 @@ final class UpdateManager {
         throw lastError ?? NSError(domain: "ClipLine.Update", code: -1, userInfo: [NSLocalizedDescriptionKey: "网络连接失败"])
     }
 
+    /// 提取并清洗 GitHub Release 更新说明（优先仅截取「更新内容」小节，过滤下载模板与 Markdown 符号）
+    static func formatReleaseNotes(_ rawBody: String?, maxLength: Int = 800) -> String {
+        let normalized = (rawBody ?? "")
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return "" }
+
+        let allLines = normalized.components(separatedBy: "\n")
+        var sectionLines: [String] = []
+        var capturing = false
+        for line in allLines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("#") {
+                let heading = trimmed.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces).lowercased()
+                if capturing {
+                    break
+                }
+                if heading.contains("更新内容") || heading.contains("更新日志") || heading.contains("what's new") || heading.contains("changelog") {
+                    capturing = true
+                    continue
+                }
+            } else if capturing {
+                sectionLines.append(line)
+            }
+        }
+
+        let targetLines = capturing ? sectionLines : allLines
+        var cleaned: [String] = []
+        for rawLine in targetLines {
+            var line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty {
+                if let last = cleaned.last, !last.isEmpty { cleaned.append("") }
+                continue
+            }
+            if line.hasPrefix("#") {
+                line = String(line.drop(while: { $0 == "#" })).trimmingCharacters(in: .whitespaces)
+            } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
+                line = "• " + String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            } else if line.hasPrefix("> ") {
+                line = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            line = line
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "`", with: "")
+            if !line.isEmpty {
+                cleaned.append(line)
+            }
+        }
+        while cleaned.last == "" { cleaned.removeLast() }
+        let joined = cleaned.joined(separator: "\n")
+        if joined.count > maxLength {
+            return String(joined.prefix(maxLength)) + "..."
+        }
+        return joined
+    }
+
     private func presentUpdatePrompt(release: GitHubRelease, currentVersion: String) {
         let asset = Self.pickMacAsset(from: release.assets)
         let canAutoInstall = asset != nil && Bundle.main.bundleURL.pathExtension == "app"
@@ -185,9 +242,9 @@ final class UpdateManager {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = "发现新版本 \(release.tagName)"
-        let rawNotes = (release.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let previewNotes = rawNotes.isEmpty ? "" : "\n\n更新说明：\n\(String(rawNotes.prefix(360)))"
-        alert.informativeText = "当前版本：v\(currentVersion)\n最新版本：\(release.tagName)\(previewNotes)"
+        let notes = Self.formatReleaseNotes(release.body)
+        let notesBlock = notes.isEmpty ? "本次更新包含体验优化与问题修复。" : notes
+        alert.informativeText = "当前版本：v\(currentVersion) → 最新版本：\(release.tagName)\n\n本次更新内容：\n\(notesBlock)"
 
         if canAutoInstall {
             alert.addButton(withTitle: "立即更新并重启")

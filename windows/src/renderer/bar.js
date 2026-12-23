@@ -117,10 +117,11 @@
   }
 
   /**
-   * 将本地图片绝对路径转为可加载的 file:// URL
+   * 将本地图片路径或自定义协议 URL 转为 <img> 可加载地址（兼容 Tauri clipimg 协议与 Electron file://）
    */
   function toFileUrl(filePath) {
     if (!filePath) return '';
+    if (/^(https?:|data:|clipimg:|asset:)/i.test(filePath)) return filePath;
     const normalized = filePath.replace(/\\/g, '/');
     return encodeURI(normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`);
   }
@@ -1487,21 +1488,54 @@
     const targetTaskID = cardWrap?.dataset.taskWrap || null;
     const files = Array.from(e.dataTransfer?.files || []);
 
-    // 拖入单个卡片：尝试为该便签附加图片
+    // 拖入单个卡片：优先通过磁盘路径附加，WebView2 无路径时改用 FileReader 读取图片 DataURL
     if (targetTaskID && files.length > 0) {
-      const filePath = window.clipline.getFilePath(files[0]);
+      const file = files[0];
+      const filePath = window.clipline.getFilePath(file);
       if (filePath) {
         await window.clipline.attachImageFromFilePath(targetTaskID, filePath);
         return;
       }
+      if (file.type && file.type.startsWith('image/')) {
+        const dataUrl = await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(file);
+        });
+        if (dataUrl) {
+          await window.clipline.attachImageFromDataUrl(targetTaskID, dataUrl);
+          return;
+        }
+      }
     }
 
-    // 拖入顶部悬浮栏：支持本地图片/文本文件或纯文本拖拽
+    // 拖入顶部悬浮栏：支持本地图片/文本文件或纯文本拖拽（兼容 WebView2 FileReader 回退）
     if (files.length > 0) {
       for (const file of files) {
         const filePath = window.clipline.getFilePath(file);
         if (filePath) {
           await window.clipline.handleDroppedFile(filePath);
+          continue;
+        }
+        const baseName = (file.name || '').replace(/\.[^.]+$/, '');
+        if (file.type && file.type.startsWith('image/')) {
+          const dataUrl = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+            reader.onerror = () => resolve('');
+            reader.readAsDataURL(file);
+          });
+          if (dataUrl) {
+            await window.clipline.addTask({ title: baseName, body: '', imageDataUrl: dataUrl });
+            showToast('已挂上图片便签');
+          }
+        } else if (file.size > 0 && file.size <= 512 * 1024) {
+          const text = (await file.text()).slice(0, 400).trim();
+          if (text) {
+            await window.clipline.addTask({ title: baseName, body: text });
+            showToast('已挂上文字便签');
+          }
         }
       }
       return;
@@ -1515,6 +1549,46 @@
   });
 
   // ==================== 钉住常驻模式下透明空白区鼠标穿透 ====================
+
+  /**
+   * 汇总当前页面中所有可交互元素矩形并上报后端，供 Tauri 原生光标轮询安全切换空白穿透
+   */
+  function syncInteractiveRects() {
+    if (typeof window.clipline.reportInteractiveRects !== 'function') return;
+    const nodes = document.querySelectorAll('.left-menu, .card-wrap, .resize-bar, .popover-panel');
+    const rects = [];
+    nodes.forEach((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        rects.push({
+          x: Math.floor(r.left),
+          y: Math.floor(r.top),
+          width: Math.ceil(r.width),
+          height: Math.ceil(r.height)
+        });
+      }
+    });
+    window.clipline.reportInteractiveRects(rects);
+  }
+
+  // 监听 DOM 与滚动变化，节流同步可交互热区
+  let rectSyncQueued = false;
+  function queueSyncInteractiveRects() {
+    if (rectSyncQueued) return;
+    rectSyncQueued = true;
+    requestAnimationFrame(() => {
+      rectSyncQueued = false;
+      syncInteractiveRects();
+    });
+  }
+  new MutationObserver(queueSyncInteractiveRects).observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['style', 'class']
+  });
+  window.addEventListener('resize', queueSyncInteractiveRects);
+  cardsScrollEl.addEventListener('scroll', queueSyncInteractiveRects, { passive: true });
 
   window.addEventListener('pointermove', (e) => {
     if (!state.snapshot?.settings?.isPinned || state.popover || state.isResizing || state.drag.active) {

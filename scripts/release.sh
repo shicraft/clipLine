@@ -4,12 +4,70 @@ set -euo pipefail
 # 本机一键双端打包并发布到 GitHub Release（macOS Apple Silicon .zip + Windows x64 绿色单文件 .exe）
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="shicraft/clipLine"
-TAG="${1:-$(git -C "$ROOT_DIR" describe --tags --abbrev=0)}"
+TAG=""
+CUSTOM_NOTES="${RELEASE_NOTES:-}"
+NOTES_FILE=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --notes)
+      CUSTOM_NOTES="${2:-}"
+      shift 2
+      ;;
+    --notes-file)
+      NOTES_FILE="${2:-}"
+      shift 2
+      ;;
+    -*)
+      echo "未知参数: $1" >&2
+      exit 1
+      ;;
+    *)
+      if [ -z "$TAG" ]; then
+        TAG="$1"
+      fi
+      shift
+      ;;
+  esac
+done
+
+TAG="${TAG:-$(git -C "$ROOT_DIR" describe --tags --abbrev=0)}"
 
 if [ -z "$TAG" ]; then
-  echo "用法: ./scripts/release.sh <tag>，例如 ./scripts/release.sh v1.0.2" >&2
+  echo "用法: ./scripts/release.sh <tag> [--notes \"更新内容\"] [--notes-file path]" >&2
   exit 1
 fi
+
+# 提取当前版本的更新内容：优先 --notes / --notes-file / RELEASE_NOTES，其次读取 CHANGELOG.md 对应版本小节，最后回退 git commit 列表
+resolve_changelog_body() {
+  if [ -n "$NOTES_FILE" ] && [ -f "$NOTES_FILE" ]; then
+    cat "$NOTES_FILE"
+    return
+  fi
+  if [ -n "$CUSTOM_NOTES" ]; then
+    printf '%s\n' "$CUSTOM_NOTES"
+    return
+  fi
+  if [ -f "$ROOT_DIR/CHANGELOG.md" ]; then
+    local extracted
+    extracted="$(awk -v tag="$TAG" '
+      $0 ~ "^##[[:space:]]+" tag "([[:space:]]|$)" { in_sec = 1; next }
+      /^##[[:space:]]+/ && in_sec { exit }
+      in_sec { print }
+    ' "$ROOT_DIR/CHANGELOG.md" | sed -e '/./,$!d')"
+    if [ -n "$extracted" ]; then
+      printf '%s\n' "$extracted"
+      return
+    fi
+  fi
+  local prev_tag
+  prev_tag="$(git -C "$ROOT_DIR" tag --sort=-v:refname | grep -v "^${TAG}$" | head -n 1 || true)"
+  if [ -n "$prev_tag" ]; then
+    git -C "$ROOT_DIR" log "${prev_tag}..HEAD" --no-merges --pretty=format:"- %s" || true
+  else
+    git -C "$ROOT_DIR" log -n 10 --no-merges --pretty=format:"- %s" || true
+  fi
+}
 
 # 优先使用已登录的 gh CLI，否则回退为系统自带 curl + GITHUB_TOKEN
 USE_GH=0
@@ -43,16 +101,12 @@ MAC_ZIP="$TMP_DIR/$MAC_ASSET_NAME"
 ditto -c -k --sequesterRsrc --keepParent "$ROOT_DIR/macos/build/ClipLine.app" "$MAC_ZIP"
 echo "    macOS artifact: $(du -h "$MAC_ZIP" | awk '{print $1}') ($MAC_ASSET_NAME)"
 
-# 2. 本地自测并打包 Windows 绿色单文件版（maximum 压缩 + 精简 locales）
-echo "==> [2/3] Testing & building Windows portable .exe ($TAG)..."
+# 2. 本地自测并交叉编译 Windows 轻量绿色单文件版（Tauri 2 + 系统 WebView2，约 4.5 MB）
+echo "==> [2/3] Testing & cross-building Windows Tauri 2 portable .exe ($TAG)..."
 WIN_DIR="$ROOT_DIR/windows"
-if [ ! -d "$WIN_DIR/node_modules" ]; then
-  echo "    node_modules 不存在，正在安装依赖..."
-  (cd "$WIN_DIR" && npm install)
-fi
-(cd "$WIN_DIR" && npm test && ./node_modules/.bin/electron-builder --win portable --x64)
+bash "$WIN_DIR/build-win.sh"
 
-WIN_VER="$(node -e "console.log(require('$WIN_DIR/package.json').version)")"
+WIN_VER="$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$WIN_DIR/src-tauri/tauri.conf.json" | head -n 1)"
 WIN_EXE="$WIN_DIR/dist/ClipLine-${WIN_VER}-win-x64.exe"
 if [ ! -f "$WIN_EXE" ]; then
   echo "未找到打包产物: $WIN_EXE" >&2
@@ -61,7 +115,15 @@ fi
 WIN_ASSET_NAME="$(basename "$WIN_EXE")"
 echo "    Windows artifact: $(du -h "$WIN_EXE" | awk '{print $1}') ($WIN_ASSET_NAME)"
 
+CHANGELOG_BODY="$(resolve_changelog_body | sed -e 's/[[:space:]]*$//')"
+if [ -z "$CHANGELOG_BODY" ]; then
+  CHANGELOG_BODY="- 体验优化与问题修复"
+fi
+
 NOTES="## ClipLine ${TAG}
+
+### 更新内容
+${CHANGELOG_BODY}
 
 ### 下载说明
 - **macOS（Apple Silicon，macOS 14.0+）**：下载 \`${MAC_ASSET_NAME}\`，解压后将 \`ClipLine.app\` 拖入「应用程序」文件夹即可使用。
@@ -69,12 +131,12 @@ NOTES="## ClipLine ${TAG}
 
 > 提示：应用暂未购买商业签名证书，首次打开时 macOS 若提示「无法验证开发者」可在「系统设置 → 隐私与安全性」点「仍要打开」；Windows 若弹出 SmartScreen 点「更多信息 → 仍要运行」。"
 
-# 3. 创建或更新 GitHub Release（自动确保非草稿且设为 Latest）
+# 3. 创建或更新 GitHub Release（自动确保非草稿、同步更新说明且设为 Latest）
 echo "==> [3/3] Uploading assets to GitHub Release $TAG..."
 if [ "$USE_GH" -eq 1 ]; then
   if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
     gh release upload "$TAG" "$MAC_ZIP" "$WIN_EXE" --repo "$REPO" --clobber
-    gh release edit "$TAG" --draft=false --latest --repo "$REPO" >/dev/null
+    gh release edit "$TAG" --notes "$NOTES" --draft=false --latest --repo "$REPO" >/dev/null
   else
     gh release create "$TAG" "$MAC_ZIP" "$WIN_EXE" \
       --repo "$REPO" \

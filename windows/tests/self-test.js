@@ -11,7 +11,7 @@ const {
   getChecklistProgress,
   getReminderText
 } = require('../src/taskStore');
-const { isVersionNewer, pickWindowsAsset, isValidPeExecutable } = require('../src/updater');
+const { isVersionNewer, pickWindowsAsset, isValidPeExecutable, formatReleaseNotes } = require('../src/updater');
 
 function runSelfTests() {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ClipLineWinSelfTest-'));
@@ -224,6 +224,13 @@ function runSelfTests() {
     fs.writeFileSync(fakeHtml, '<html>error</html>');
     assert.strictEqual(isValidPeExecutable(fakeExe), true);
     assert.strictEqual(isValidPeExecutable(fakeHtml), false);
+    // 验证更新说明提取逻辑：仅展示「更新内容」并去除 Markdown 语法
+    const sampleBody =
+      '## ClipLine v1.0.5\n\n### 更新内容\n- **Windows 体积缩小 93%**：切换 `Tauri 2`\n- 支持展示更新说明\n\n### 下载说明\n- 下载 exe';
+    const formatted = formatReleaseNotes(sampleBody);
+    assert.ok(formatted.includes('• Windows 体积缩小 93%：切换 Tauri 2'));
+    assert.ok(formatted.includes('• 支持展示更新说明'));
+    assert.ok(!formatted.includes('下载说明'));
 
     console.log('ClipLine-Windows self-tests passed!');
   } finally {

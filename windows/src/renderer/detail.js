@@ -66,8 +66,10 @@
       .replace(/"/g, '&quot;');
   }
 
+  // 将本地路径或自定义协议 URL 转为 <img> 可加载地址（兼容 Tauri clipimg 与 Electron file://）
   function toFileUrl(filePath) {
     if (!filePath) return '';
+    if (/^(https?:|data:|clipimg:|asset:)/i.test(filePath)) return filePath;
     const normalized = filePath.replace(/\\/g, '/');
     return encodeURI(normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`);
   }
@@ -666,9 +668,21 @@
     rootEl.classList.remove('drop-targeted');
     const files = Array.from(e.dataTransfer?.files || []);
     if (files.length > 0) {
-      const filePath = window.clipline.getFilePath(files[0]);
+      const file = files[0];
+      const filePath = window.clipline.getFilePath(file);
       if (filePath) {
         await window.clipline.attachImageFromFilePath(taskID, filePath);
+      } else if (file.type && file.type.startsWith('image/')) {
+        // WebView2 无本地路径时，通过 FileReader 读取 DataURL 并附加到当前便签
+        const dataUrl = await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(file);
+        });
+        if (dataUrl) {
+          await window.clipline.attachImageFromDataUrl(taskID, dataUrl);
+        }
       }
     }
   });

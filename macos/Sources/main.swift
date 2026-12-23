@@ -448,6 +448,20 @@ func runSelfTests() {
         GitHubRelease.Asset(name: "ClipLine-v1.0.2-macos-arm64.zip", browserDownloadURL: "https://example.com/a.zip", size: 100)
     ]
     assert(UpdateManager.pickMacAsset(from: mockAssets)?.name == "ClipLine-v1.0.2-macos-arm64.zip")
+    let sampleReleaseBody = """
+    ## ClipLine v1.0.5
+
+    ### 更新内容
+    - **Windows 体积缩小 93%**：切换 `Tauri 2` 后仅 4.5MB
+    - 弹窗展示本次更新说明
+
+    ### 下载说明
+    - 下载 zip 解压即可
+    """
+    let formattedNotes = UpdateManager.formatReleaseNotes(sampleReleaseBody)
+    assert(formattedNotes.contains("• Windows 体积缩小 93%：切换 Tauri 2 后仅 4.5MB"))
+    assert(formattedNotes.contains("• 弹窗展示本次更新说明"))
+    assert(!formattedNotes.contains("下载说明"))
 
     print("ClipLine self-tests passed!")
 }

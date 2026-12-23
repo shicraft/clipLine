@@ -77,6 +77,62 @@ function isValidPeExecutable(filePath) {
 }
 
 /**
+ * 提取并清洗 GitHub Release 更新说明（优先仅截取「更新内容」小节，过滤下载说明与 Markdown 符号）
+ */
+function formatReleaseNotes(rawBody, maxLength = 800) {
+  const normalized = String(rawBody || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .trim();
+  if (!normalized) return '';
+
+  const allLines = normalized.split('\n');
+  const sectionLines = [];
+  let capturing = false;
+  for (const line of allLines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('#')) {
+      const heading = trimmed.replace(/^#+\s*/, '').toLowerCase();
+      if (capturing) break;
+      if (
+        heading.includes('更新内容') ||
+        heading.includes('更新日志') ||
+        heading.includes("what's new") ||
+        heading.includes('changelog')
+      ) {
+        capturing = true;
+        continue;
+      }
+    } else if (capturing) {
+      sectionLines.push(line);
+    }
+  }
+
+  const targetLines = capturing ? sectionLines : allLines;
+  const cleaned = [];
+  for (const rawLine of targetLines) {
+    let line = rawLine.trim();
+    if (!line) {
+      if (cleaned.length > 0 && cleaned[cleaned.length - 1] !== '') cleaned.push('');
+      continue;
+    }
+    if (line.startsWith('#')) {
+      line = line.replace(/^#+\s*/, '');
+    } else if (/^[-*]\s+/.test(line)) {
+      line = `• ${line.replace(/^[-*]\s+/, '')}`;
+    } else if (line.startsWith('> ')) {
+      line = line.slice(2).trim();
+    }
+    line = line.replace(/\*\*/g, '').replace(/`/g, '');
+    if (line) cleaned.push(line);
+  }
+  while (cleaned.length > 0 && cleaned[cleaned.length - 1] === '') cleaned.pop();
+
+  const joined = cleaned.join('\n');
+  return joined.length > maxLength ? `${joined.slice(0, maxLength)}...` : joined;
+}
+
+/**
  * 转义 cmd 批处理中双引号路径里的 % 字符，避免含环境变量符号的路径被误展开
  */
 function escapeBatchPath(filePath) {
@@ -310,9 +366,9 @@ function createUpdater({ app, net, dialog, shell, getTargetExecutable, onToast, 
 
       const asset = pickWindowsAsset(release.assets);
       const canAutoInstall = Boolean(asset && app.isPackaged && process.platform === 'win32');
-      const rawNotes = String(release.body || '').trim();
-      const previewNotes = rawNotes ? `\n\n更新说明：\n${rawNotes.slice(0, 360)}` : '';
-      const detail = `当前版本：v${currentVersion}\n最新版本：${latestTag}${previewNotes}`;
+      const notes = formatReleaseNotes(release.body);
+      const notesBlock = notes || '本次更新包含体验优化与问题修复。';
+      const detail = `当前版本：v${currentVersion} → 最新版本：${latestTag}\n\n本次更新内容：\n${notesBlock}`;
 
       const buttons = canAutoInstall ? ['立即更新并重启', '打开下载页', '稍后'] : ['打开下载页', '稍后'];
       const { response } = await dialog.showMessageBox({
@@ -363,5 +419,6 @@ module.exports = {
   isVersionNewer,
   pickWindowsAsset,
   isValidPeExecutable,
+  formatReleaseNotes,
   createUpdater
 };

@@ -2,10 +2,11 @@
 .DS_Store
 macos/build/
 
-# Windows / Node
+# Windows / Node / Rust
 windows/node_modules
 windows/dist/
 windows/package-lock.json
+windows/src-tauri/target/
 npm-debug.log*
 
 # Editor / IDE
