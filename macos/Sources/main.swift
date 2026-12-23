@@ -55,6 +55,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var dockEdgeMenuItems: [DockEdge: NSMenuItem] = [:]
     private var hoverEdgeMenuItems: [HoverEdge: NSMenuItem] = [:]
     private var hoverModeMenuItems: [TopHoverMode: NSMenuItem] = [:]
+    private var themeMenuItems: [ThemeMode: NSMenuItem] = [:]
+    private var hotKeyMenuItems: [HotKeyPreset: NSMenuItem] = [:]
+    private var toggleBarMenuItem: NSMenuItem?
     private var displaySubmenu: NSMenu?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -120,10 +123,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         updateStatusButtonTitle()
 
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "显示 / 新建任务 (⌃⌥N)", action: #selector(toggleBar), keyEquivalent: ""))
+        let toggleItem = NSMenuItem(
+            title: "显示 / 新建任务 (\(store.hotKeyPreset.shortDisplay))",
+            action: #selector(toggleBar),
+            keyEquivalent: ""
+        )
+        menu.addItem(toggleItem)
+        toggleBarMenuItem = toggleItem
         menu.addItem(NSMenuItem(title: "搜索便签 (⌘F)", action: #selector(openSearch), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "切换钉住常驻 / 自动隐藏", action: #selector(togglePin), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "查看已完成历史", action: #selector(openHistory), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "一键复制本周周报 (Markdown)", action: #selector(copyWeeklyReport), keyEquivalent: ""))
         menu.addItem(.separator())
 
         // 显示位置（屏幕四边停靠）子菜单
@@ -174,6 +184,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         menu.addItem(hintItem)
         desktopHintMenuItem = hintItem
 
+        // 外观主题子菜单（深色毛玻璃 / 浅色便利贴 / 跟随系统）
+        let themeMenu = NSMenu()
+        for mode in ThemeMode.allCases {
+            let item = NSMenuItem(title: mode.label, action: #selector(selectThemeMode(_:)), keyEquivalent: "")
+            item.representedObject = mode.rawValue
+            item.target = self
+            item.state = (store.themeMode == mode) ? .on : .off
+            themeMenu.addItem(item)
+            themeMenuItems[mode] = item
+        }
+        let themeParent = NSMenuItem(title: "外观主题", action: nil, keyEquivalent: "")
+        themeParent.submenu = themeMenu
+        menu.addItem(themeParent)
+
+        // 呼出快捷键子菜单
+        let hotKeyMenu = NSMenu()
+        for preset in HotKeyPreset.allCases {
+            let item = NSMenuItem(title: preset.label, action: #selector(selectHotKeyPreset(_:)), keyEquivalent: "")
+            item.representedObject = preset.rawValue
+            item.target = self
+            item.state = (store.hotKeyPreset == preset) ? .on : .off
+            hotKeyMenu.addItem(item)
+            hotKeyMenuItems[preset] = item
+        }
+        let hotKeyParent = NSMenuItem(title: "呼出快捷键", action: nil, keyEquivalent: "")
+        hotKeyParent.submenu = hotKeyMenu
+        menu.addItem(hotKeyParent)
+
         // 指定显示器子菜单（每次展开时动态刷新当前连接的屏幕）
         let displayMenu = NSMenu()
         displayMenu.delegate = self
@@ -181,6 +219,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         displayParent.submenu = displayMenu
         menu.addItem(displayParent)
         displaySubmenu = displayMenu
+
+        // 本地备份导入导出（跨 macOS / Windows 兼容）
+        menu.addItem(NSMenuItem(title: "导出数据备份...", action: #selector(exportBackup), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "导入数据备份...", action: #selector(importBackup), keyEquivalent: ""))
 
         // 开机自启开关
         let loginItem = NSMenuItem(title: "开机自启", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
@@ -241,6 +283,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc private func openHistory() {
         store.showingHistory = true
         panelController.showPanel(activate: true)
+    }
+
+    @objc private func copyWeeklyReport() {
+        store.copyWeeklyReportMarkdown()
+    }
+
+    @objc private func exportBackup() {
+        store.exportBackupInteractive()
+    }
+
+    @objc private func importBackup() {
+        store.importBackupInteractive()
+    }
+
+    @objc private func selectThemeMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = ThemeMode(rawValue: raw) else { return }
+        store.themeMode = mode
+        for (m, item) in themeMenuItems {
+            item.state = (m == mode) ? .on : .off
+        }
+        store.showToast("主题已切换：\(mode.label)")
+    }
+
+    @objc private func selectHotKeyPreset(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let preset = HotKeyPreset(rawValue: raw) else { return }
+        store.hotKeyPreset = preset
+        for (p, item) in hotKeyMenuItems {
+            item.state = (p == preset) ? .on : .off
+        }
+        toggleBarMenuItem?.title = "显示 / 新建任务 (\(preset.shortDisplay))"
+        store.showToast("呼出快捷键已切换：\(preset.label)")
     }
 
     @objc private func selectDockEdge(_ sender: NSMenuItem) {
@@ -462,6 +537,64 @@ func runSelfTests() {
     assert(formattedNotes.contains("• Windows 体积缩小 93%：切换 Tauri 2 后仅 4.5MB"))
     assert(formattedNotes.contains("• 弹窗展示本次更新说明"))
     assert(!formattedNotes.contains("下载说明"))
+
+    // 误删可撤销、子步骤原地改字、自定义模板、周期提醒、推迟与 Markdown 周报验证
+    store.updateChecklistItemText(taskID: t1.id, stepID: step2ID, text: "提测并回归")
+    assert(store.item(for: t1.id)?.checklist.first(where: { $0.id == step2ID })?.text == "提测并回归")
+
+    let countBeforeDel = store.items.count
+    store.deleteTask(id: t2.id)
+    assert(store.items.count == countBeforeDel - 1)
+    assert(store.canUndoDelete)
+    assert(store.undoDelete())
+    assert(store.items.count == countBeforeDel)
+    assert(!store.canUndoDelete)
+
+    let savedTpls = store.templates
+    defer { store.templates = savedTpls }
+    if let addedTpl = store.addTemplate(name: "Bug修复", steps: ["复现", "修复", "验证"]) {
+        assert(addedTpl.checklistItems.map(\.text) == ["复现", "修复", "验证"])
+        store.deleteTemplate(id: addedTpl.id)
+    }
+
+    // 周期提醒工作日跳过周末验证（2026-12-25 为周五 -> 下一个工作日应为周一 2026-12-28）
+    var utcCal = Calendar(identifier: .gregorian)
+    utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+    let friday = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 9, minute: 30))!
+    let nextWorkday = ReminderRepeat.weekdays.nextTriggerDate(from: friday, now: friday, calendar: utcCal)!
+    assert(utcCal.component(.weekday, from: nextWorkday) == 2)
+    assert(utcCal.component(.day, from: nextWorkday) == 28)
+
+    // 推迟提醒与 Markdown 周报导出验证
+    store.snoozeReminder(id: t1.id, minutes: 10)
+    assert(store.item(for: t1.id)?.reminderFired == false)
+    let taskMd = TaskStore.formatTaskMarkdown(store.item(for: t1.id)!)
+    assert(taskMd.contains("**登录需求**"))
+    assert(taskMd.contains("提测并回归"))
+    let weeklyMd = TaskStore.formatWeeklyReportMarkdown(items: store.items, now: Date())
+    assert(weeklyMd.contains("本周已完成"))
+
+    // 自然语言中文提醒解析验证
+    let baseNow = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 10, minute: 0))!
+    let parsedRel = NaturalReminderParser.parse("30分钟后 核对接口", now: baseNow, calendar: utcCal)!
+    assert(Int(parsedRel.date.timeIntervalSince(baseNow)) == 1800)
+    let parsedTmr = NaturalReminderParser.parse("明天下午3点半 需求评审", now: baseNow, calendar: utcCal)!
+    assert(utcCal.component(.day, from: parsedTmr.date) == 24)
+    assert(utcCal.component(.hour, from: parsedTmr.date) == 15)
+    assert(utcCal.component(.minute, from: parsedTmr.date) == 30)
+
+    // 链接提取、分享图渲染与备份导出导入闭环验证
+    let urls = LinkExtractor.extractURLs(from: ["查看文档 https://github.com/shicraft/clipLine 谢谢"])
+    assert(urls.count == 1 && urls[0].host == "github.com")
+    let shareImg = ShareCardRenderer.renderImage(for: store.item(for: t1.id)!, cardImage: nil, isLight: true, now: baseNow)
+    assert(shareImg != nil && shareImg!.size.width > 400)
+
+    let backupURL = tempDir.appendingPathComponent("test.clipline.json")
+    try! BackupManager.exportBackup(store: store, to: backupURL)
+    let importDir = tempDir.appendingPathComponent("imported", isDirectory: true)
+    let importStore = TaskStore(storageDirectory: importDir, enableTimer: false)
+    let importedCount = try! BackupManager.importBackup(from: backupURL, into: importStore)
+    assert(importedCount == store.items.count)
 
     print("ClipLine self-tests passed!")
 }

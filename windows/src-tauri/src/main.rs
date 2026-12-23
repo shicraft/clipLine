@@ -16,9 +16,10 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 use task_store::{
-    matches_hover_zone, resolve_preferred_display_index, DisplayInfo, RawChecklistItem, Rect,
-    Snapshot, TaskStore, ViewContext, DOCK_EDGES, HOVER_EDGES, MAX_PANEL_HEIGHT, MIN_PANEL_HEIGHT,
-    TOP_HOVER_MODES,
+    format_task_markdown, format_weekly_report_markdown, matches_hover_zone,
+    resolve_preferred_display_index, CustomTemplate, DisplayInfo, RawChecklistItem, Rect, Snapshot,
+    TaskStore, ViewContext, DOCK_EDGES, HOTKEY_PRESETS, HOVER_EDGES, MAX_PANEL_HEIGHT,
+    MIN_PANEL_HEIGHT, THEME_MODES, TOP_HOVER_MODES,
 };
 use tauri::image::Image as TauriImage;
 use tauri::menu::{CheckMenuItem, Menu, MenuBuilder, MenuItem, SubmenuBuilder};
@@ -148,6 +149,7 @@ struct AddTaskPayload {
     checklist: Vec<RawChecklistItem>,
     reminder_minutes: Option<f64>,
     reminder_date: Option<String>,
+    reminder_repeat: Option<String>,
 }
 
 fn default_normal() -> String {
@@ -439,15 +441,45 @@ fn send_bar_command(app: &AppHandle, command: &str, data: serde_json::Value) {
 }
 
 fn show_toast(app: &AppHandle, message: &str) {
+    show_toast_with_undo(app, message, false);
+}
+
+fn show_toast_with_undo(app: &AppHandle, message: &str, can_undo: bool) {
     if message.is_empty() {
         return;
     }
-    send_bar_command(app, "toast", serde_json::Value::String(message.to_string()));
+    let payload = if can_undo {
+        serde_json::json!({ "message": message, "canUndo": true })
+    } else {
+        serde_json::Value::String(message.to_string())
+    };
+    send_bar_command(app, "toast", payload);
     for (label, win) in app.webview_windows() {
         if label.starts_with("detail-") && win.is_focused().unwrap_or(false) {
             let _ = app.emit_to(&label, "clipline:detail-toast", message.to_string());
         }
     }
+}
+
+fn apply_global_hotkey(app: &AppHandle, preset: &str) {
+    let _ = app.global_shortcut().unregister_all();
+    let shortcut = match preset {
+        "ctrl_alt_n" => Some("Control+Alt+N"),
+        "ctrl_alt_c" => Some("Control+Alt+C"),
+        "alt_space" => Some("Alt+Space"),
+        "ctrl_shift_y" => Some("Control+Shift+Y"),
+        _ => None,
+    };
+    if let Some(sc) = shortcut {
+        let _ = app.global_shortcut().register(sc);
+    }
+}
+
+fn write_clipboard_text(text: &str) -> bool {
+    arboard::Clipboard::new()
+        .ok()
+        .map(|mut cb| cb.set_text(text.to_string()).is_ok())
+        .unwrap_or(false)
 }
 
 fn broadcast_state(app: &AppHandle) {
@@ -597,7 +629,7 @@ fn open_note_window_impl(app: &AppHandle, task_id: &str) {
     let dm = resolve_target_display(app);
     let wa = dm.info.work_area;
     let checklist_extra = 180.min(0.max(checklist_len - 2) * 28);
-    let width = if has_image { 560 } else { 470 };
+    let width = if has_image { 560 } else { 490 };
     let desired_h = (if has_image { 540 } else { 430 }) + checklist_extra;
     let height = desired_h.min(((wa.height as f64) * 0.82).floor() as i32);
     let lx = wa.x + (wa.width - width) / 2;
@@ -616,7 +648,7 @@ fn open_note_window_impl(app: &AppHandle, task_id: &str) {
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title("ClipLine 便签详情")
         .inner_size(width as f64, height as f64)
-        .min_inner_size(380.0, 340.0)
+        .min_inner_size(420.0, 340.0)
         .decorations(false)
         .transparent(false)
         .resizable(true)
@@ -635,6 +667,140 @@ fn open_note_window_impl(app: &AppHandle, task_id: &str) {
     if let Ok(win) = builder.build() {
         let _ = win.set_position(tauri::PhysicalPosition::new(phys.x, phys.y));
         let _ = win.set_focus();
+    }
+}
+
+/// 打开或聚焦「撕下贴桌面」独立透明贴纸窗口（优先紧贴对应详情窗右侧，严格钳制在屏幕可视区内防裁切）
+fn open_sticky_note_impl(app: &AppHandle, task_id: &str) {
+    let label = format!("sticker-{}", task_id);
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return;
+    }
+    let state = app.state::<AppState>();
+    let (has_img, step_count, body_len) = {
+        let store = state.store.lock().unwrap();
+        let Some(item) = store.get_item(task_id) else {
+            return;
+        };
+        (
+            item.image_file_name.is_some(),
+            item.checklist.len() as i32,
+            item.body.chars().count() as i32,
+        )
+    };
+    let dm = resolve_target_display(app);
+    let wa = dm.info.work_area;
+    let width = 300;
+    let est_h = 110 + (if has_img { 170 } else { 0 }) + step_count * 26 + (body_len / 18).min(6) * 18;
+    let height = est_h.clamp(176, 460).min(wa.height - 40);
+    let margin = 18;
+
+    // 若该便签的详情窗正打开，优先紧邻其右侧顶对齐，放不下时放左侧，并严格钳制在屏幕可视区内
+    let detail_label = format!("detail-{}", task_id);
+    let (mut lx, mut ly) = if let Some(detail_win) = app.get_webview_window(&detail_label) {
+        if let (Ok(dpos), Ok(dsize)) = (detail_win.outer_position(), detail_win.outer_size()) {
+            let dlx = ((dpos.x - dm.phys_bounds.x) as f64 / dm.scale).round() as i32;
+            let dly = ((dpos.y - dm.phys_bounds.y) as f64 / dm.scale).round() as i32;
+            let dlw = (dsize.width as f64 / dm.scale).round() as i32;
+            let rx = if dlx + dlw + 16 + width <= wa.x + wa.width - margin {
+                dlx + dlw + 16
+            } else if dlx - 16 - width >= wa.x + margin {
+                dlx - 16 - width
+            } else {
+                wa.x + wa.width - width - margin
+            };
+            (rx, dly)
+        } else {
+            (wa.x + wa.width - width - 28, wa.y + 60)
+        }
+    } else {
+        (wa.x + wa.width - width - 28, wa.y + 60)
+    };
+    lx = lx.clamp(wa.x + margin, (wa.x + wa.width - width - margin).max(wa.x + margin));
+    ly = ly.clamp(wa.y + margin, (wa.y + wa.height - height - margin).max(wa.y + margin));
+
+    let phys = logical_to_physical(
+        Rect {
+            x: lx,
+            y: ly,
+            width,
+            height,
+        },
+        &dm,
+    );
+    let url = format!("sticker.html?taskID={}", task_id);
+    if let Ok(win) = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+        .title("ClipLine 桌面贴纸")
+        .inner_size(width as f64, height as f64)
+        .min_inner_size(240.0, 150.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .resizable(true)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .disable_drag_drop_handler()
+        .visible(true)
+        .build()
+    {
+        if let Some(hwnd) = window_hwnd(&win) {
+            win_platform::set_window_tool_style(hwnd);
+        }
+        let _ = win.set_position(tauri::PhysicalPosition::new(phys.x, phys.y));
+        show_toast(app, "已撕下贴到桌面（可拖动与调透明度）");
+    }
+}
+
+fn export_backup_interactive(app: &AppHandle) {
+    let today = chrono::Local::now().format("%Y%m%d").to_string();
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("导出 ClipLine 本地备份")
+        .set_file_name(format!("ClipLine-backup-{}.clipline.json", today))
+        .add_filter("ClipLine 备份", &["json"])
+        .save_file()
+    else {
+        return;
+    };
+    let res = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .unwrap()
+        .export_backup(&path);
+    match res {
+        Ok(count) => show_toast(app, &format!("已导出备份（共 {} 条便签）", count)),
+        Err(e) => show_toast(app, &format!("导出备份失败：{}", e)),
+    }
+}
+
+fn import_backup_interactive(app: &AppHandle) {
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("选择 ClipLine 备份文件")
+        .add_filter("ClipLine 备份", &["json"])
+        .pick_file()
+    else {
+        return;
+    };
+    let res = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .unwrap()
+        .import_backup(&path);
+    match res {
+        Ok(added) => {
+            broadcast_state(app);
+            let msg = if added > 0 {
+                format!("已导入 {} 条便签", added)
+            } else {
+                "备份中便签已全部存在".to_string()
+            };
+            show_toast(app, &msg);
+        }
+        Err(_) => show_toast(app, "导入失败：备份文件格式无效"),
     }
 }
 
@@ -718,6 +884,37 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         }
     }
 
+    // 外观主题子菜单（深色毛玻璃 / 浅色便利贴 / 跟随系统）
+    let mut theme_sub = SubmenuBuilder::new(app, "外观主题");
+    for (val, label) in THEME_MODES {
+        theme_sub = theme_sub.item(&CheckMenuItem::with_id(
+            app,
+            format!("theme:{}", val),
+            *label,
+            true,
+            settings.theme_mode == *val,
+            None::<&str>,
+        )?);
+    }
+
+    // 呼出快捷键子菜单
+    let mut hotkey_sub = SubmenuBuilder::new(app, "呼出快捷键");
+    for (val, label, _) in HOTKEY_PRESETS {
+        hotkey_sub = hotkey_sub.item(&CheckMenuItem::with_id(
+            app,
+            format!("hotkey:{}", val),
+            *label,
+            true,
+            settings.hot_key_preset == *val,
+            None::<&str>,
+        )?);
+    }
+
+    let hotkey_short = HOTKEY_PRESETS
+        .iter()
+        .find(|(v, _, _)| *v == settings.hot_key_preset)
+        .map(|(_, _, s)| *s)
+        .unwrap_or("Ctrl+Alt+N");
     let version = app.package_info().version.to_string();
     let update_label = update_status.unwrap_or_else(|| format!("检查更新（当前 v{}）", version));
 
@@ -725,7 +922,7 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .item(&MenuItem::with_id(
             app,
             "toggle_new",
-            "显示 / 新建任务 (Ctrl+Alt+N)",
+            format!("显示 / 新建任务 ({})", hotkey_short),
             true,
             None::<&str>,
         )?)
@@ -751,6 +948,13 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             true,
             None::<&str>,
         )?)
+        .item(&MenuItem::with_id(
+            app,
+            "copy_weekly_report",
+            "一键复制本周周报 (Markdown)",
+            true,
+            None::<&str>,
+        )?)
         .separator()
         .item(&dock_sub.build()?)
         .item(&hover_edge_sub.build()?)
@@ -763,7 +967,23 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             settings.show_desktop_hint,
             None::<&str>,
         )?)
+        .item(&theme_sub.build()?)
+        .item(&hotkey_sub.build()?)
         .item(&display_sub.build()?)
+        .item(&MenuItem::with_id(
+            app,
+            "export_backup",
+            "导出数据备份...",
+            true,
+            None::<&str>,
+        )?)
+        .item(&MenuItem::with_id(
+            app,
+            "import_backup",
+            "导入数据备份...",
+            true,
+            None::<&str>,
+        )?)
         .item(&CheckMenuItem::with_id(
             app,
             "toggle_autostart",
@@ -843,6 +1063,31 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
     } else if id == "open_history" {
         show_bar(app, true);
         send_bar_command(app, "open-history", serde_json::Value::Null);
+    } else if id == "copy_weekly_report" {
+        let md = {
+            let store = state.store.lock().unwrap();
+            format_weekly_report_markdown(&store.items, Utc::now())
+        };
+        if write_clipboard_text(&md) {
+            show_toast(app, "已复制本周周报（Markdown）");
+        }
+    } else if id == "export_backup" {
+        export_backup_interactive(app);
+    } else if id == "import_backup" {
+        import_backup_interactive(app);
+    } else if let Some(mode) = id.strip_prefix("theme:") {
+        state.store.lock().unwrap().set_theme_mode(mode);
+        broadcast_state(app);
+        if let Some((_, label)) = THEME_MODES.iter().find(|(v, _)| *v == mode) {
+            show_toast(app, &format!("主题已切换：{}", label));
+        }
+    } else if let Some(preset) = id.strip_prefix("hotkey:") {
+        state.store.lock().unwrap().set_hotkey_preset(preset);
+        apply_global_hotkey(app, preset);
+        broadcast_state(app);
+        if let Some((_, label, _)) = HOTKEY_PRESETS.iter().find(|(v, _, _)| *v == preset) {
+            show_toast(app, &format!("呼出快捷键已切换：{}", label));
+        }
     } else if id == "toggle_pin" {
         let next = {
             let mut store = state.store.lock().unwrap();
@@ -1017,6 +1262,7 @@ fn add_task(app: AppHandle, payload: AddTaskPayload) -> Option<task_store::TaskI
             payload.checklist,
             payload.reminder_minutes,
             payload.reminder_date.as_deref(),
+            payload.reminder_repeat.as_deref(),
         )
     };
     if item.is_some() {
@@ -1107,6 +1353,46 @@ fn delete_task(app: AppHandle, id: String) -> bool {
         .delete_task(&id);
     if ok {
         broadcast_state(&app);
+        show_toast_with_undo(&app, "已删除便签", true);
+        // 5 秒后若用户未撤销，则清理待删图片并刷新撤销状态
+        let cleanup_app = app.clone();
+        let deleted_id = id;
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(5));
+            let purged = {
+                let state = cleanup_app.state::<AppState>();
+                let mut store = state.store.lock().unwrap();
+                if store
+                    .pending_deleted
+                    .as_ref()
+                    .map(|(it, _)| it.id == deleted_id)
+                    .unwrap_or(false)
+                {
+                    store.purge_pending_deleted();
+                    true
+                } else {
+                    false
+                }
+            };
+            if purged {
+                broadcast_state(&cleanup_app);
+            }
+        });
+    }
+    ok
+}
+
+#[tauri::command]
+fn undo_delete(app: AppHandle) -> bool {
+    let ok = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .unwrap()
+        .undo_delete();
+    if ok {
+        broadcast_state(&app);
+        show_toast(&app, "已撤销删除");
     }
     ok
 }
@@ -1142,6 +1428,20 @@ fn add_checklist_item(
         broadcast_state(&app);
     }
     created.into_iter().next()
+}
+
+#[tauri::command]
+fn update_checklist_item_text(app: AppHandle, task_id: String, step_id: String, text: String) -> bool {
+    let ok = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .unwrap()
+        .update_checklist_item_text(&task_id, &step_id, &text);
+    if ok {
+        broadcast_state(&app);
+    }
+    ok
 }
 
 #[tauri::command]
@@ -1205,13 +1505,14 @@ fn set_reminder_minutes(
     app: AppHandle,
     id: String,
     minutes_from_now: Option<f64>,
+    repeat_rule: Option<String>,
 ) -> Option<String> {
     let msg = app
         .state::<AppState>()
         .store
         .lock()
         .unwrap()
-        .set_reminder_minutes(&id, minutes_from_now);
+        .set_reminder_minutes(&id, minutes_from_now, repeat_rule.as_deref());
     if let Some(ref m) = msg {
         broadcast_state(&app);
         show_toast(&app, m);
@@ -1220,18 +1521,147 @@ fn set_reminder_minutes(
 }
 
 #[tauri::command]
-fn set_reminder_date(app: AppHandle, id: String, iso_date: Option<String>) -> Option<String> {
+fn set_reminder_date(
+    app: AppHandle,
+    id: String,
+    iso_date: Option<String>,
+    repeat_rule: Option<String>,
+) -> Option<String> {
     let msg = app
         .state::<AppState>()
         .store
         .lock()
         .unwrap()
-        .set_reminder_date(&id, iso_date.as_deref());
+        .set_reminder_date(&id, iso_date.as_deref(), repeat_rule.as_deref());
     if let Some(ref m) = msg {
         broadcast_state(&app);
         show_toast(&app, m);
     }
     msg
+}
+
+#[tauri::command]
+fn snooze_reminder(app: AppHandle, id: String, minutes: f64) -> Option<String> {
+    let msg = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .unwrap()
+        .snooze_reminder(&id, minutes);
+    if let Some(ref m) = msg {
+        broadcast_state(&app);
+        show_toast(&app, m);
+    }
+    msg
+}
+
+#[tauri::command]
+fn save_template(app: AppHandle, id: String, name: String, steps: Vec<String>) -> bool {
+    let ok = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .unwrap()
+        .save_template(&id, &name, steps);
+    if ok {
+        broadcast_state(&app);
+        show_toast(&app, &format!("已保存模板「{}」", name.trim()));
+    }
+    ok
+}
+
+#[tauri::command]
+fn add_template(app: AppHandle, name: String, steps: Vec<String>) -> Option<CustomTemplate> {
+    let added = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .unwrap()
+        .add_template(&name, steps);
+    if let Some(ref tpl) = added {
+        broadcast_state(&app);
+        show_toast(&app, &format!("已新增模板「{}」", tpl.name));
+    }
+    added
+}
+
+#[tauri::command]
+fn delete_template(app: AppHandle, id: String) -> bool {
+    let ok = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .unwrap()
+        .delete_template(&id);
+    if ok {
+        broadcast_state(&app);
+        show_toast(&app, "已删除模板");
+    } else {
+        show_toast(&app, "至少保留 1 个模板");
+    }
+    ok
+}
+
+#[tauri::command]
+fn copy_task_markdown(app: AppHandle, id: String) -> bool {
+    let md = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        store.get_item(&id).map(format_task_markdown)
+    };
+    if let Some(text) = md {
+        if write_clipboard_text(&text) {
+            show_toast(&app, "已复制便签进度（Markdown）");
+            return true;
+        }
+    }
+    false
+}
+
+#[tauri::command]
+fn copy_weekly_report(app: AppHandle) -> bool {
+    let md = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        format_weekly_report_markdown(&store.items, Utc::now())
+    };
+    if write_clipboard_text(&md) {
+        show_toast(&app, "已复制本周周报（Markdown）");
+        true
+    } else {
+        false
+    }
+}
+
+#[tauri::command]
+fn set_theme_mode(app: AppHandle, mode: String) -> String {
+    let current = {
+        let state = app.state::<AppState>();
+        let mut store = state.store.lock().unwrap();
+        store.set_theme_mode(&mode);
+        store.settings.theme_mode.clone()
+    };
+    broadcast_state(&app);
+    if let Some((_, label)) = THEME_MODES.iter().find(|(v, _)| *v == current) {
+        show_toast(&app, &format!("主题已切换：{}", label));
+    }
+    current
+}
+
+#[tauri::command]
+fn set_hotkey_preset(app: AppHandle, preset: String) -> String {
+    let current = {
+        let state = app.state::<AppState>();
+        let mut store = state.store.lock().unwrap();
+        store.set_hotkey_preset(&preset);
+        store.settings.hot_key_preset.clone()
+    };
+    apply_global_hotkey(&app, &current);
+    broadcast_state(&app);
+    if let Some((_, label, _)) = HOTKEY_PRESETS.iter().find(|(v, _, _)| *v == current) {
+        show_toast(&app, &format!("呼出快捷键已切换：{}", label));
+    }
+    current
 }
 
 #[tauri::command]
@@ -1371,7 +1801,7 @@ fn paste_clipboard(app: AppHandle, context: String, task_id: Option<String>) -> 
             .store
             .lock()
             .unwrap()
-            .add_task("", "", Some(&png), "normal", vec![], None, None)
+            .add_task("", "", Some(&png), "normal", vec![], None, None, None)
             .is_some();
         if created {
             broadcast_state(&app);
@@ -1402,7 +1832,7 @@ fn paste_clipboard(app: AppHandle, context: String, task_id: Option<String>) -> 
             .store
             .lock()
             .unwrap()
-            .add_task(&title, &body, None, "normal", vec![], None, None)
+            .add_task(&title, &body, None, "normal", vec![], None, None, None)
             .is_some();
         if created {
             broadcast_state(&app);
@@ -1432,7 +1862,7 @@ fn handle_dropped_file(app: AppHandle, file_path: String) -> bool {
             .store
             .lock()
             .unwrap()
-            .add_task(&base_name, "", Some(&png), "normal", vec![], None, None)
+            .add_task(&base_name, "", Some(&png), "normal", vec![], None, None, None)
             .is_some();
         if ok {
             broadcast_state(&app);
@@ -1451,7 +1881,7 @@ fn handle_dropped_file(app: AppHandle, file_path: String) -> bool {
                         .store
                         .lock()
                         .unwrap()
-                        .add_task(&base_name, trimmed, None, "normal", vec![], None, None)
+                        .add_task(&base_name, trimmed, None, "normal", vec![], None, None, None)
                         .is_some();
                     if ok {
                         broadcast_state(&app);
@@ -1784,6 +2214,53 @@ fn detail_minimize(app: AppHandle, task_id: String) {
 }
 
 #[tauri::command]
+fn open_external_url(url: String) -> bool {
+    let trimmed = url.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        win_platform::open_external_url(trimmed);
+        return true;
+    }
+    false
+}
+
+#[tauri::command]
+fn copy_image_data_url(app: AppHandle, data_url: String) -> bool {
+    let Some(png) = data_url_to_png_bytes(&data_url) else {
+        return false;
+    };
+    if write_clipboard_image_png(&png) {
+        show_toast(&app, "已复制便签分享图，可直接粘贴发群");
+        true
+    } else {
+        false
+    }
+}
+
+#[tauri::command]
+fn open_sticky_note(app: AppHandle, task_id: String) -> bool {
+    open_sticky_note_impl(&app, &task_id);
+    true
+}
+
+#[tauri::command]
+fn close_sticky_note(app: AppHandle, task_id: String) {
+    let label = format!("sticker-{}", task_id);
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.close();
+    }
+}
+
+#[tauri::command]
+fn export_backup(app: AppHandle) {
+    export_backup_interactive(&app);
+}
+
+#[tauri::command]
+fn import_backup(app: AppHandle) {
+    import_backup_interactive(&app);
+}
+
+#[tauri::command]
 fn detail_close(app: AppHandle, task_id: String) {
     let label = format!("detail-{}", task_id);
     if let Some(win) = app.get_webview_window(&label) {
@@ -1999,14 +2476,24 @@ fn main() {
             complete_task,
             restore_task,
             delete_task,
+            undo_delete,
             clear_completed,
             add_checklist_item,
+            update_checklist_item_text,
             toggle_checklist_item,
             set_checklist_progress,
             delete_checklist_item,
             move_checklist_item,
             set_reminder_minutes,
             set_reminder_date,
+            snooze_reminder,
+            save_template,
+            add_template,
+            delete_template,
+            copy_task_markdown,
+            copy_weekly_report,
+            set_theme_mode,
+            set_hotkey_preset,
             read_clipboard_image,
             copy_task_image,
             pick_image,
@@ -2035,6 +2522,12 @@ fn main() {
             hide_bar_cmd,
             show_toast_cmd,
             open_note_window,
+            open_sticky_note,
+            close_sticky_note,
+            open_external_url,
+            copy_image_data_url,
+            export_backup,
+            import_backup,
             detail_set_floating,
             detail_minimize,
             detail_close,
@@ -2092,8 +2585,16 @@ fn main() {
             *handle.state::<AppState>().tray.lock().unwrap() = Some(tray);
             update_tray_tooltip_and_menu(&handle);
 
-            // 注册全局快捷键 Ctrl+Alt+N
-            let _ = app.global_shortcut().register("Control+Alt+N");
+            // 按持久化配置注册全局呼出快捷键
+            let initial_hotkey = handle
+                .state::<AppState>()
+                .store
+                .lock()
+                .unwrap()
+                .settings
+                .hot_key_preset
+                .clone();
+            apply_global_hotkey(&handle, &initial_hotkey);
 
             // 首次启动展示 3 秒后自动隐藏（若未钉住）
             show_bar(&handle, false);

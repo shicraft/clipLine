@@ -30,12 +30,12 @@
     };
   }
 
-  // 独立详情窗标题栏原生拖拽适配（替代 Electron 的 -webkit-app-region: drag）
+  // 独立详情窗标题栏与桌面贴纸卡片原生拖拽适配（替代 Electron 的 -webkit-app-region: drag）
   document.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
-    const header = e.target.closest('.detail-header');
-    if (!header) return;
-    if (e.target.closest('button, input, textarea, select, a, [data-detail-action]')) return;
+    const dragZone = e.target.closest('.detail-header, .sticker-drag-area');
+    if (!dragZone) return;
+    if (e.target.closest('button, input, textarea, select, a, [data-detail-action], [data-no-drag]')) return;
     try {
       getCurrentWindow().startDragging();
     } catch {
@@ -59,10 +59,15 @@
     completeTask: (id) => invoke('complete_task', { id }),
     restoreTask: (id) => invoke('restore_task', { id }),
     deleteTask: (id) => invoke('delete_task', { id }),
+    // 撤销最近一次误删的便签（5 秒有效）
+    undoDelete: () => invoke('undo_delete'),
     clearCompleted: () => invoke('clear_completed'),
 
     // MARK: - 子待办清单（Checklist）
     addChecklistItem: (taskID, text) => invoke('add_checklist_item', { taskId: taskID, text }),
+    // 就地修改单个子步骤文本（双击编辑）
+    updateChecklistItemText: (taskID, stepID, text) =>
+      invoke('update_checklist_item_text', { taskId: taskID, stepId: stepID, text }),
     toggleChecklistItem: (taskID, stepID) => invoke('toggle_checklist_item', { taskId: taskID, stepId: stepID }),
     setChecklistItemProgress: (taskID, stepID, progress) =>
       invoke('set_checklist_progress', { taskId: taskID, stepId: stepID, progress }),
@@ -70,10 +75,23 @@
     moveChecklistItem: (taskID, fromID, toID) =>
       invoke('move_checklist_item', { taskId: taskID, fromId: fromID, toId: toID }),
 
-    // MARK: - 提醒设置
-    setReminderMinutes: (id, minutesFromNow) =>
-      invoke('set_reminder_minutes', { id, minutesFromNow: minutesFromNow ?? null }),
-    setReminderDate: (id, isoDate) => invoke('set_reminder_date', { id, isoDate: isoDate ?? null }),
+    // MARK: - 提醒设置（支持周期重复与一键推迟）
+    setReminderMinutes: (id, minutesFromNow, repeatRule = null) =>
+      invoke('set_reminder_minutes', { id, minutesFromNow: minutesFromNow ?? null, repeatRule }),
+    setReminderDate: (id, isoDate, repeatRule = null) =>
+      invoke('set_reminder_date', { id, isoDate: isoDate ?? null, repeatRule }),
+    snoozeReminder: (id, minutes) => invoke('snooze_reminder', { id, minutes }),
+
+    // MARK: - 自定义模板与 Markdown 进度/周报导出
+    saveTemplate: (id, name, steps) => invoke('save_template', { id, name, steps }),
+    addTemplate: (name, steps) => invoke('add_template', { name, steps }),
+    deleteTemplate: (id) => invoke('delete_template', { id }),
+    copyTaskMarkdown: (id) => invoke('copy_task_markdown', { id }),
+    copyWeeklyReport: () => invoke('copy_weekly_report'),
+
+    // MARK: - 主题与快捷键
+    setThemeMode: (mode) => invoke('set_theme_mode', { mode }),
+    setHotKeyPreset: (preset) => invoke('set_hotkey_preset', { preset }),
 
     // MARK: - 图片、剪贴板与文件拖放
     readClipboardImage: () => invoke('read_clipboard_image'),
@@ -136,6 +154,15 @@
     },
 
     openNoteWindow: (taskID) => invoke('open_note_window', { taskId: taskID }),
+    // 撕下贴桌面独立贴纸窗口、外链直达、分享图写入剪贴板与备份导入导出
+    openStickyNote: (taskID) => invoke('open_sticky_note', { taskId: taskID }),
+    closeStickyNote: (taskID) => {
+      invoke('close_sticky_note', { taskId: taskID }).catch(() => {});
+    },
+    openExternalUrl: (url) => invoke('open_external_url', { url }),
+    copyImageDataUrl: (dataUrl) => invoke('copy_image_data_url', { dataUrl }),
+    exportBackup: () => invoke('export_backup'),
+    importBackup: () => invoke('import_backup'),
     detailSetAlwaysOnTop: (taskID, floating) =>
       invoke('detail_set_floating', { taskId: taskID, floating: Boolean(floating) }),
     detailMinimize: (taskID) => {

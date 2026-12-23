@@ -148,7 +148,123 @@ enum TaskPriority: String, Codable, CaseIterable {
     }
 }
 
-/// 新建便签类型模板（需求默认带评审/开发子步骤，事项默认无子步骤）
+/// 提醒重复周期（支持单次、每天与每个工作日）
+enum ReminderRepeat: String, Codable, CaseIterable, Identifiable {
+    case none
+    case daily
+    case weekdays
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .none: return "不重复"
+        case .daily: return "每天"
+        case .weekdays: return "工作日"
+        }
+    }
+
+    var shortBadge: String? {
+        switch self {
+        case .none: return nil
+        case .daily: return "每天"
+        case .weekdays: return "工作日"
+        }
+    }
+
+    /// 计算下一次触发时间（保留原时分；工作日自动跳过周六与周日）
+    func nextTriggerDate(from base: Date, now: Date = Date(), calendar: Calendar = .current) -> Date? {
+        guard self != .none else { return nil }
+        var candidate = base
+        for _ in 0..<14 {
+            guard let next = calendar.date(byAdding: .day, value: 1, to: candidate) else { return nil }
+            candidate = next
+            if candidate <= now { continue }
+            if self == .weekdays {
+                let wd = calendar.component(.weekday, from: candidate)
+                if wd == 1 || wd == 7 { continue }
+            }
+            return candidate
+        }
+        return nil
+    }
+}
+
+/// 外观主题模式（深色毛玻璃 / 浅色便利贴 / 跟随系统）
+enum ThemeMode: String, Codable, CaseIterable {
+    case dark
+    case light
+    case system
+
+    var label: String {
+        switch self {
+        case .dark: return "深色毛玻璃（默认）"
+        case .light: return "浅色便利贴"
+        case .system: return "跟随系统"
+        }
+    }
+
+    /// 解析当前是否应呈现浅色主题
+    func resolvedIsLight(effectiveAppearance: NSAppearance? = NSApp?.effectiveAppearance) -> Bool {
+        switch self {
+        case .dark: return false
+        case .light: return true
+        case .system:
+            guard let match = effectiveAppearance?.bestMatch(from: [.darkAqua, .aqua]) else { return false }
+            return match == .aqua
+        }
+    }
+}
+
+/// 全局呼出快捷键预设（支持安全切换与关闭，避免与其他工具热键冲突）
+enum HotKeyPreset: String, Codable, CaseIterable {
+    case ctrlOptN = "ctrl_opt_n"
+    case ctrlOptC = "ctrl_opt_c"
+    case optSpace = "opt_space"
+    case cmdShiftN = "cmd_shift_n"
+    case disabled = "disabled"
+
+    var label: String {
+        switch self {
+        case .ctrlOptN: return "⌃⌥N（默认）"
+        case .ctrlOptC: return "⌃⌥C"
+        case .optSpace: return "⌥Space"
+        case .cmdShiftN: return "⌘⇧N"
+        case .disabled: return "关闭全局快捷键"
+        }
+    }
+
+    var shortDisplay: String {
+        switch self {
+        case .ctrlOptN: return "⌃⌥N"
+        case .ctrlOptC: return "⌃⌥C"
+        case .optSpace: return "⌥Space"
+        case .cmdShiftN: return "⌘⇧N"
+        case .disabled: return "已关闭"
+        }
+    }
+}
+
+/// 可自定义的新建便签模板（含默认「需求 / 事项」与用户自建模板）
+struct CustomTemplate: Identifiable, Codable, Equatable {
+    var id: String
+    var name: String
+    var steps: [String]
+
+    static let defaults: [CustomTemplate] = [
+        CustomTemplate(id: "requirement", name: "需求", steps: ["设计评审", "开发", "代码评审"]),
+        CustomTemplate(id: "matter", name: "事项", steps: [])
+    ]
+
+    var checklistItems: [ChecklistItem] {
+        steps
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { ChecklistItem(text: $0) }
+    }
+}
+
+/// 新建便签类型模板（保留旧枚举别名以兼容自测与外部调用）
 enum TaskTemplate: String, CaseIterable, Identifiable {
     case requirement = "需求"
     case matter = "事项"
@@ -221,11 +337,12 @@ struct TaskItem: Identifiable, Codable, Equatable {
     var createdAt: Date
     var completedAt: Date?
     var reminderAt: Date?
+    var reminderRepeat: ReminderRepeat
     var reminderFired: Bool
     var tiltAngle: Double
 
     enum CodingKeys: String, CodingKey {
-        case id, title, body, imageFileName, priority, checklist, sortOrder, createdAt, completedAt, reminderAt, reminderFired, tiltAngle
+        case id, title, body, imageFileName, priority, checklist, sortOrder, createdAt, completedAt, reminderAt, reminderRepeat, reminderFired, tiltAngle
     }
 
     init(
@@ -239,6 +356,7 @@ struct TaskItem: Identifiable, Codable, Equatable {
         createdAt: Date = Date(),
         completedAt: Date? = nil,
         reminderAt: Date? = nil,
+        reminderRepeat: ReminderRepeat = .none,
         reminderFired: Bool = false,
         tiltAngle: Double? = nil
     ) {
@@ -252,6 +370,7 @@ struct TaskItem: Identifiable, Codable, Equatable {
         self.createdAt = createdAt
         self.completedAt = completedAt
         self.reminderAt = reminderAt
+        self.reminderRepeat = reminderRepeat
         self.reminderFired = reminderFired
         if let tiltAngle {
             self.tiltAngle = tiltAngle
@@ -276,6 +395,7 @@ struct TaskItem: Identifiable, Codable, Equatable {
         sortOrder = try c.decodeIfPresent(Double.self, forKey: .sortOrder) ?? -created.timeIntervalSince1970
         completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
         reminderAt = try c.decodeIfPresent(Date.self, forKey: .reminderAt)
+        reminderRepeat = try c.decodeIfPresent(ReminderRepeat.self, forKey: .reminderRepeat) ?? .none
         reminderFired = try c.decodeIfPresent(Bool.self, forKey: .reminderFired) ?? false
         tiltAngle = try c.decodeIfPresent(Double.self, forKey: .tiltAngle) ?? 0
     }
@@ -377,17 +497,39 @@ struct TaskItem: Identifiable, Codable, Equatable {
 
     func reminderText(now: Date) -> String? {
         guard let reminderAt, !isCompleted else { return nil }
+        let suffix = reminderRepeat.shortBadge.map { " · \($0)" } ?? ""
         let remaining = Int(reminderAt.timeIntervalSince(now))
-        if remaining <= 0 { return "已到期" }
+        if remaining <= 0 { return "已到期\(suffix)" }
         let minutes = (remaining + 59) / 60
-        if minutes < 60 { return "剩 \(minutes) 分" }
+        if minutes < 60 { return "剩 \(minutes) 分\(suffix)" }
         let hours = minutes / 60
         if hours < 24 {
             let remMin = minutes % 60
-            return remMin == 0 ? "剩 \(hours) 小时" : "剩 \(hours)h\(remMin)m"
+            return remMin == 0 ? "剩 \(hours) 小时\(suffix)" : "剩 \(hours)h\(remMin)m\(suffix)"
         }
         let days = hours / 24
         let remHours = hours % 24
-        return remHours == 0 ? "剩 \(days)天" : "剩 \(days)天\(remHours)h"
+        return remHours == 0 ? "剩 \(days)天\(suffix)" : "剩 \(days)天\(remHours)h\(suffix)"
     }
+}
+
+/// 根据浅色/深色主题提供统一调色板（确保深色毛玻璃与浅色便利贴均具清晰对比度）
+struct ClipPalette {
+    let isLight: Bool
+
+    var cardBg: Color { isLight ? Color(red: 1.0, green: 0.985, blue: 0.935) : Color(red: 0.135, green: 0.145, blue: 0.168) }
+    var cardBorder: Color { isLight ? Color(red: 0.68, green: 0.56, blue: 0.36).opacity(0.32) : Color.white.opacity(0.08) }
+    var cardHoverBorder: Color { isLight ? Color(red: 0.62, green: 0.48, blue: 0.28).opacity(0.55) : Color.white.opacity(0.18) }
+    var menuBg: Color { isLight ? Color(red: 0.99, green: 0.975, blue: 0.935).opacity(0.97) : Color(red: 0.135, green: 0.145, blue: 0.168).opacity(0.96) }
+    var menuItemBg: Color { isLight ? Color.black.opacity(0.045) : Color.white.opacity(0.05) }
+    var primaryText: Color { isLight ? Color(red: 0.14, green: 0.15, blue: 0.18) : Color(red: 0.93, green: 0.94, blue: 0.96) }
+    var secondaryText: Color { isLight ? Color(red: 0.36, green: 0.38, blue: 0.43) : Color(red: 0.68, green: 0.71, blue: 0.76) }
+    var mutedText: Color { isLight ? Color(red: 0.50, green: 0.50, blue: 0.52) : Color(white: 0.48) }
+    var subtleFill: Color { isLight ? Color.black.opacity(0.055) : Color.white.opacity(0.07) }
+    var detailBg: Color { isLight ? Color(red: 0.985, green: 0.97, blue: 0.93).opacity(0.94) : Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.84) }
+    var divider: Color { isLight ? Color.black.opacity(0.10) : Color.white.opacity(0.08) }
+    var resizePill: Color { isLight ? Color.black.opacity(0.28) : Color.white.opacity(0.22) }
+    var resizePillActive: Color { isLight ? Color.black.opacity(0.58) : Color.white.opacity(0.65) }
+    var actionCircleBg: Color { isLight ? Color.white.opacity(0.88) : Color.black.opacity(0.55) }
+    var actionCircleBorder: Color { isLight ? Color.black.opacity(0.12) : Color.white.opacity(0.12) }
 }

@@ -50,6 +50,25 @@ final class TaskStore: ObservableObject {
             UserDefaults.standard.set(topHoverMode.rawValue, forKey: "ClipLine.topHoverMode")
         }
     }
+    @Published var themeMode: ThemeMode {
+        didSet {
+            UserDefaults.standard.set(themeMode.rawValue, forKey: "ClipLine.themeMode")
+            onThemeChanged?(themeMode)
+        }
+    }
+    @Published var hotKeyPreset: HotKeyPreset {
+        didSet {
+            UserDefaults.standard.set(hotKeyPreset.rawValue, forKey: "ClipLine.hotKeyPreset")
+            onHotKeyChanged?(hotKeyPreset)
+        }
+    }
+    @Published var templates: [CustomTemplate] {
+        didSet {
+            if let data = try? JSONEncoder().encode(templates) {
+                UserDefaults.standard.set(data, forKey: "ClipLine.templates")
+            }
+        }
+    }
     @Published var preferredDisplayID: UInt32?
     @Published var preferredDisplayName: String?
     @Published var panelHeight: CGFloat {
@@ -84,20 +103,31 @@ final class TaskStore: ObservableObject {
     @Published var isResizingBar: Bool = false
     @Published var draggingTaskID: UUID? = nil
     @Published var toastMessage: String? = nil
+    @Published var canUndoDelete: Bool = false
 
     var onPinStateChanged: ((Bool) -> Void)?
     var onPanelHeightChanged: ((CGFloat) -> Void)?
     var onLayoutChanged: (() -> Void)?
     var onDesktopHintChanged: ((Bool) -> Void)?
     var onDisplayPreferenceChanged: (() -> Void)?
+    var onThemeChanged: ((ThemeMode) -> Void)?
+    var onHotKeyChanged: ((HotKeyPreset) -> Void)?
     var onReminderTriggered: ((TaskItem) -> Void)?
     var onOpenNoteWindow: ((UUID) -> Void)?
+    var onOpenStickyNote: ((UUID) -> Void)?
 
     let storageDirectory: URL
     private let tasksFileURL: URL
     private let imagesDirectoryURL: URL
     private var tickTimer: Timer?
     private var imageCache: [String: NSImage] = [:]
+    private var pendingDeletedItem: (item: TaskItem, index: Int)?
+    private var undoExpireTask: Task<Void, Never>?
+
+    /// 解析当前生效调色板
+    var palette: ClipPalette {
+        ClipPalette(isLight: themeMode.resolvedIsLight())
+    }
 
     var hasActiveInteraction: Bool {
         isQuickAdding || activePopoverCount > 0 || isResizingBar || isSearching || draggingTaskID != nil
@@ -244,6 +274,17 @@ final class TaskStore: ObservableObject {
         self.showDesktopHint = UserDefaults.standard.bool(forKey: "ClipLine.showDesktopHint")
         let savedHover = UserDefaults.standard.string(forKey: "ClipLine.topHoverMode") ?? TopHoverMode.full.rawValue
         self.topHoverMode = TopHoverMode(rawValue: savedHover) ?? .full
+        let savedTheme = UserDefaults.standard.string(forKey: "ClipLine.themeMode") ?? ThemeMode.dark.rawValue
+        self.themeMode = ThemeMode(rawValue: savedTheme) ?? .dark
+        let savedHotKey = UserDefaults.standard.string(forKey: "ClipLine.hotKeyPreset") ?? HotKeyPreset.ctrlOptN.rawValue
+        self.hotKeyPreset = HotKeyPreset(rawValue: savedHotKey) ?? .ctrlOptN
+        if let tplData = UserDefaults.standard.data(forKey: "ClipLine.templates"),
+           let decodedTpls = try? JSONDecoder().decode([CustomTemplate].self, from: tplData),
+           !decodedTpls.isEmpty {
+            self.templates = decodedTpls
+        } else {
+            self.templates = CustomTemplate.defaults
+        }
         let savedDisplayNum = UserDefaults.standard.object(forKey: "ClipLine.preferredDisplayID") as? NSNumber
         let savedDisplayID = savedDisplayNum?.uint32Value
         let resolvedDisplayID = (savedDisplayID ?? 0) > 0 ? savedDisplayID : nil
@@ -350,7 +391,8 @@ final class TaskStore: ObservableObject {
         priority: TaskPriority = .normal,
         checklist: [ChecklistItem] = [],
         reminderMinutes: Int? = nil,
-        reminderDate: Date? = nil
+        reminderDate: Date? = nil,
+        reminderRepeat: ReminderRepeat = .none
     ) -> TaskItem? {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -384,6 +426,7 @@ final class TaskStore: ObservableObject {
             createdAt: Date(),
             completedAt: nil,
             reminderAt: targetReminder,
+            reminderRepeat: targetReminder == nil ? .none : reminderRepeat,
             reminderFired: false
         )
         items.append(item)
@@ -459,6 +502,18 @@ final class TaskStore: ObservableObject {
         save()
     }
 
+    /// 就地修改单个子步骤文本（双击原地编辑）
+    func updateChecklistItemText(taskID: UUID, stepID: UUID, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = items.firstIndex(where: { $0.id == taskID }),
+              let stepIdx = items[idx].checklist.firstIndex(where: { $0.id == stepID }) else { return }
+        if items[idx].checklist[stepIdx].text != trimmed {
+            items[idx].checklist[stepIdx].text = trimmed
+            save()
+        }
+    }
+
     func deleteChecklistItem(taskID: UUID, stepID: UUID) {
         guard let idx = items.firstIndex(where: { $0.id == taskID }) else { return }
         items[idx].checklist.removeAll { $0.id == stepID }
@@ -508,42 +563,227 @@ final class TaskStore: ObservableObject {
         save()
     }
 
-    // MARK: - 提醒（相对倒计时 + 指定具体时间点）
+    // MARK: - 提醒（相对倒计时 + 指定具体时间点 + 周期重复 + 快捷推迟）
 
-    func setReminder(id: UUID, minutesFromNow: Int?) {
+    func setReminder(id: UUID, minutesFromNow: Int?, repeatRule: ReminderRepeat? = nil) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         if let mins = minutesFromNow, mins > 0 {
             items[idx].reminderAt = Date().addingTimeInterval(TimeInterval(mins * 60))
+            if let repeatRule { items[idx].reminderRepeat = repeatRule }
             items[idx].reminderFired = false
+            let repText = items[idx].reminderRepeat.shortBadge.map { "（\($0)）" } ?? ""
             if mins % 1440 == 0 {
-                showToast("已设置 \(mins / 1440) 天后提醒")
+                showToast("已设置 \(mins / 1440) 天后提醒\(repText)")
             } else if mins % 60 == 0 {
-                showToast("已设置 \(mins / 60) 小时后提醒")
+                showToast("已设置 \(mins / 60) 小时后提醒\(repText)")
             } else {
-                showToast("已设置 \(mins) 分钟后提醒")
+                showToast("已设置 \(mins) 分钟后提醒\(repText)")
             }
         } else {
             items[idx].reminderAt = nil
+            items[idx].reminderRepeat = .none
             items[idx].reminderFired = false
             showToast("已取消提醒")
         }
         save()
     }
 
-    func setReminder(id: UUID, exactDate: Date?) {
+    func setReminder(id: UUID, exactDate: Date?, repeatRule: ReminderRepeat? = nil) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         if let exactDate {
             items[idx].reminderAt = exactDate
+            if let repeatRule { items[idx].reminderRepeat = repeatRule }
             items[idx].reminderFired = false
             let fmt = DateFormatter()
             fmt.dateFormat = "MM-dd HH:mm"
-            showToast("已设提醒：\(fmt.string(from: exactDate))")
+            let repText = items[idx].reminderRepeat.shortBadge.map { "（\($0)）" } ?? ""
+            showToast("已设提醒：\(fmt.string(from: exactDate))\(repText)")
         } else {
             items[idx].reminderAt = nil
+            items[idx].reminderRepeat = .none
             items[idx].reminderFired = false
             showToast("已取消提醒")
         }
         save()
+    }
+
+    /// 快捷推迟提醒（Snooze）：延后指定分钟数并保留既有周期设置
+    func snoozeReminder(id: UUID, minutes: Int) {
+        guard minutes > 0, let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        items[idx].reminderAt = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        items[idx].reminderFired = false
+        save()
+        if minutes % 60 == 0 {
+            showToast("已推迟 \(minutes / 60) 小时后再提醒")
+        } else {
+            showToast("已推迟 \(minutes) 分钟后再提醒")
+        }
+    }
+
+    // MARK: - 自定义模板增删改
+
+    func saveTemplate(id: String, name: String, steps: [String]) {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else { return }
+        let cleanSteps = steps.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if let idx = templates.firstIndex(where: { $0.id == id }) {
+            templates[idx].name = cleanName
+            templates[idx].steps = cleanSteps
+        } else {
+            templates.append(CustomTemplate(id: id, name: cleanName, steps: cleanSteps))
+        }
+        showToast("已保存模板「\(cleanName)」")
+    }
+
+    @discardableResult
+    func addTemplate(name: String, steps: [String]) -> CustomTemplate? {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else { return nil }
+        let cleanSteps = steps.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let tpl = CustomTemplate(id: UUID().uuidString, name: cleanName, steps: cleanSteps)
+        templates.append(tpl)
+        showToast("已新增模板「\(cleanName)」")
+        return tpl
+    }
+
+    func deleteTemplate(id: String) {
+        guard templates.count > 1 else {
+            showToast("至少保留 1 个模板")
+            return
+        }
+        templates.removeAll { $0.id == id }
+        showToast("已删除模板")
+    }
+
+    // MARK: - Markdown 进度与周报导出
+
+    /// 格式化单条便签为 Markdown 进度文本
+    static func formatTaskMarkdown(_ item: TaskItem) -> String {
+        let check = item.isCompleted ? "x" : " "
+        let heading = item.title.isEmpty ? (item.body.isEmpty ? "图片便签" : String(item.body.prefix(40))) : item.title
+        var suffixParts: [String] = []
+        if let doneTime = item.completedTimeText {
+            suffixParts.append("完成于 \(doneTime)")
+        } else if let pct = item.checklistProgressPercent {
+            suffixParts.append("进度 \(pct)%")
+        }
+        let suffix = suffixParts.isEmpty ? "" : "（\(suffixParts.joined(separator: " · "))）"
+        var lines: [String] = ["- [\(check)] **\(heading)**\(suffix)"]
+        if !item.body.isEmpty && !item.title.isEmpty {
+            let summary = item.body.replacingOccurrences(of: "\n", with: " ").prefix(120)
+            lines.append("  - \(summary)")
+        }
+        for step in item.checklist {
+            let sc = step.isDone ? "x" : " "
+            let pctSuffix = (step.progress > 0 && step.progress < 100) ? " (\(step.progress)%)" : ""
+            lines.append("  - [\(sc)] \(step.text)\(pctSuffix)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// 生成本周已完成 + 进行中周报 Markdown（周一 00:00 起算）
+    static func formatWeeklyReportMarkdown(items: [TaskItem], now: Date = Date(), calendar: Calendar = .current) -> String {
+        var cal = calendar
+        cal.firstWeekday = 2
+        let weekStart = cal.dateInterval(of: .weekOfYear, for: now)?.start ?? cal.startOfDay(for: now)
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM-dd"
+        let rangeLabel = "\(fmt.string(from: weekStart)) ~ \(fmt.string(from: now))"
+
+        let completedThisWeek = items
+            .filter { item in
+                guard let doneAt = item.completedAt else { return false }
+                return doneAt >= weekStart
+            }
+            .sorted { ($0.completedAt ?? $0.createdAt) > ($1.completedAt ?? $1.createdAt) }
+
+        let active = items
+            .filter { !$0.isCompleted }
+            .sorted { $0.sortOrder < $1.sortOrder }
+
+        var sections: [String] = []
+        if !completedThisWeek.isEmpty {
+            let rows = completedThisWeek.map { formatTaskMarkdown($0) }.joined(separator: "\n")
+            sections.append("## 本周已完成（\(rangeLabel)，共 \(completedThisWeek.count) 项）\n\(rows)")
+        } else {
+            sections.append("## 本周已完成（\(rangeLabel)）\n- 暂无已完成记录")
+        }
+        if !active.isEmpty {
+            let rows = active.map { formatTaskMarkdown($0) }.joined(separator: "\n")
+            sections.append("## 进行中（共 \(active.count) 项）\n\(rows)")
+        }
+        return sections.joined(separator: "\n\n")
+    }
+
+    func copyTaskMarkdown(id: UUID) {
+        guard let item = item(for: id) else { return }
+        let md = Self.formatTaskMarkdown(item)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(md, forType: .string)
+        showToast("已复制便签进度（Markdown）")
+    }
+
+    func copyWeeklyReportMarkdown() {
+        let md = Self.formatWeeklyReportMarkdown(items: items, now: Date())
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(md, forType: .string)
+        showToast("已复制本周周报（Markdown）")
+    }
+
+    /// 渲染单张便签为带木夹子的新风格分享图并复制到剪贴板
+    func copyShareImage(id: UUID) {
+        guard let item = item(for: id) else { return }
+        let img = loadImage(for: item)
+        guard let rendered = ShareCardRenderer.renderImage(
+            for: item,
+            cardImage: img,
+            isLight: palette.isLight,
+            now: now
+        ) else {
+            showToast("生成分享图失败")
+            return
+        }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([rendered])
+        showToast("已复制便签分享图，可直接粘贴发群")
+    }
+
+    /// 导出包含全部便签、自定义模板与图片的跨平台单文件备份
+    func exportBackupInteractive() {
+        let panel = NSSavePanel()
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd"
+        panel.nameFieldStringValue = "ClipLine-backup-\(fmt.string(from: Date())).clipline.json"
+        panel.allowedContentTypes = [.json]
+        panel.message = "导出 ClipLine 本地备份（含便签、模板与图片）"
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try BackupManager.exportBackup(store: self, to: url)
+            showToast("已导出备份（共 \(items.count) 条便签）")
+        } catch {
+            showToast("导出备份失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 导入本地备份包并自动按 ID 合并去重
+    func importBackupInteractive() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.message = "选择 ClipLine 备份文件（.clipline.json）"
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let added = try BackupManager.importBackup(from: url, into: self)
+            showToast(added > 0 ? "已导入 \(added) 条便签" : "备份中便签已全部存在")
+        } catch {
+            showToast("导入失败：备份文件格式无效")
+        }
     }
 
     func completeTask(id: UUID) {
@@ -563,15 +803,48 @@ final class TaskStore: ObservableObject {
         showToast("已恢复为待办")
     }
 
+    /// 删除便签并保留 5 秒可撤销缓冲（超期后再清理本地图片文件，防止误删不可恢复）
     func deleteTask(id: UUID) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
-        if let fileName = items[idx].imageFileName {
+        purgePendingDeletedImage()
+        let removed = items.remove(at: idx)
+        pendingDeletedItem = (removed, idx)
+        canUndoDelete = true
+        save()
+        showToast("已删除便签", durationSeconds: 5.0, keepUndo: true)
+
+        undoExpireTask?.cancel()
+        undoExpireTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.purgePendingDeletedImage()
+            self.canUndoDelete = false
+        }
+    }
+
+    /// 撤销最近一次删除，恢复任务到原位
+    @discardableResult
+    func undoDelete() -> Bool {
+        guard let pending = pendingDeletedItem else { return false }
+        undoExpireTask?.cancel()
+        undoExpireTask = nil
+        pendingDeletedItem = nil
+        canUndoDelete = false
+        let insertIdx = min(pending.index, items.count)
+        items.insert(pending.item, at: insertIdx)
+        save()
+        showToast("已撤销删除")
+        return true
+    }
+
+    private func purgePendingDeletedImage() {
+        guard let pending = pendingDeletedItem else { return }
+        if let fileName = pending.item.imageFileName {
             let fileURL = imagesDirectoryURL.appendingPathComponent(fileName)
             try? FileManager.default.removeItem(at: fileURL)
             imageCache.removeValue(forKey: fileName)
         }
-        items.remove(at: idx)
-        save()
+        pendingDeletedItem = nil
     }
 
     func clearCompleted() {
@@ -718,9 +991,15 @@ final class TaskStore: ObservableObject {
                   reminderAt <= currentTime else {
                 continue
             }
-            items[idx].reminderFired = true
-            mutated = true
             let triggered = items[idx]
+            if let nextDate = item.reminderRepeat.nextTriggerDate(from: reminderAt, now: currentTime) {
+                // 周期提醒触发后自动排到下一周期，不中断重复
+                items[idx].reminderAt = nextDate
+                items[idx].reminderFired = false
+            } else {
+                items[idx].reminderFired = true
+            }
+            mutated = true
             sendSystemNotification(for: triggered)
             onReminderTriggered?(triggered)
         }
@@ -746,12 +1025,18 @@ final class TaskStore: ObservableObject {
         UNUserNotificationCenter.current().add(request)
     }
 
-    func showToast(_ message: String) {
+    func showToast(_ message: String, durationSeconds: Double = 2.0, keepUndo: Bool = false) {
+        if !keepUndo {
+            canUndoDelete = false
+        }
         toastMessage = message
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(durationSeconds * 1_000_000_000))
             if toastMessage == message {
                 toastMessage = nil
+                if keepUndo {
+                    canUndoDelete = false
+                }
             }
         }
     }

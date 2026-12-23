@@ -16,6 +16,13 @@
    */
   function applySnapshot(snapshot) {
     if (!snapshot) return;
+    // 同步桌面小挂件深浅色主题（浅色便利贴模式呈现奶油暖色团子）
+    const mode = snapshot.settings?.themeMode || 'dark';
+    const isLight =
+      mode === 'light' ||
+      (mode === 'system' && Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches));
+    document.body.classList.toggle('theme-light', isLight);
+
     const actives = (snapshot.items || []).filter((it) => !it.isCompleted);
     let topPriority = 'normal';
     if (actives.some((it) => it.priority === 'urgent')) {

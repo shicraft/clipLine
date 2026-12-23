@@ -7,19 +7,18 @@
     urgent: { label: '紧急', next: 'normal', color: 'rgb(227, 79, 74)' }
   };
 
-  // 新建便签类型模板配置：需求默认附带评审与开发子步骤，事项默认子步骤为空
-  const COMPOSER_TEMPLATES = {
-    requirement: {
-      label: '需求',
-      steps: ['设计评审', '开发', '代码评审'],
-      hint: '设计评审 · 开发 · 代码评审'
-    },
-    matter: {
-      label: '事项',
-      steps: [],
-      hint: '无默认子步骤'
-    }
-  };
+  // 默认兜底新建模板列表（优先从主进程 settings.templates 读取用户自定义模板）
+  const DEFAULT_TEMPLATES = [
+    { id: 'requirement', name: '需求', steps: ['设计评审', '开发', '代码评审'] },
+    { id: 'matter', name: '事项', steps: [] }
+  ];
+
+  // 提醒重复周期文案配置
+  const REPEAT_OPTIONS = [
+    { value: 'none', label: '不重复' },
+    { value: 'daily', label: '每天' },
+    { value: 'weekdays', label: '工作日' }
+  ];
 
   // 内联轻量化 SVG 图标，保证 Windows 端清晰锐利且零字体依赖
   const ICONS = {
@@ -43,7 +42,9 @@
     close: '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
     circle: '<svg width="10" height="10" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.5"/></svg>',
     circleHalf: '<svg width="10" height="10" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.5"/><path d="M8 2.4a5.6 5.6 0 0 0 0 11.2V2.4z" fill="currentColor"/></svg>',
-    circleCheck: '<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.1l2 2.1 4-4.2" stroke="#181b21" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'
+    circleCheck: '<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.1l2 2.1 4-4.2" stroke="#181b21" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>',
+    // 复制进度 / 周报图标
+    copy: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none"><rect x="5" y="5" width="8.5" height="9" rx="1.4" stroke="currentColor" stroke-width="1.35"/><path d="M10.5 5V3.5A1.5 1.5 0 0 0 9 2H4A1.5 1.5 0 0 0 2.5 3.5V10A1.5 1.5 0 0 0 4 11.5h1" stroke="currentColor" stroke-width="1.35"/></svg>'
   };
 
   // 核心渲染状态
@@ -57,14 +58,18 @@
     popover: null,
     // 新建便签浮层草稿
     composer: {
-      // 当前选中的新建类型模板（requirement=需求，matter=事项）
-      template: 'requirement',
+      // 当前选中的新建模板 ID 与自定义模板行内编辑状态
+      templateId: 'requirement',
+      showTemplateEditor: false,
+      editTplName: '',
+      editTplSteps: '',
       title: '',
       body: '',
       imageDataUrl: null,
       priority: 'normal',
       reminderMinutes: null,
       reminderDate: null,
+      reminderRepeat: 'none',
       showReminderEditor: false,
       reminderMode: 'countdown',
       customValue: '1',
@@ -74,6 +79,7 @@
     // 卡片提醒弹窗草稿
     reminderDraft: {
       mode: 'countdown',
+      repeatRule: 'none',
       customValue: '1',
       customUnit: 1440,
       exactDateValue: ''
@@ -151,18 +157,66 @@
   }
 
   /**
-   * 展示顶部栏底部轻提示（2 秒自动淡出，换行模式下贴齐当前面板底部）
+   * 展示顶部栏底部轻提示（支持误删 5 秒可撤销按钮，换行模式下贴齐当前面板底部）
    */
-  function showToast(message) {
+  function showToast(payload) {
+    if (!payload) return;
+    const isObj = typeof payload === 'object';
+    const message = isObj ? payload.message : String(payload);
+    const canUndo = Boolean(isObj && payload.canUndo);
     if (!message) return;
-    toastEl.textContent = message;
+
+    if (canUndo) {
+      toastEl.innerHTML = `<span>${escapeHtml(message)}</span><button class="toast-undo-btn" data-undo-delete="1">撤销</button>`;
+      toastEl.classList.add('interactive');
+    } else {
+      toastEl.textContent = message;
+      toastEl.classList.remove('interactive');
+    }
     const stageH = barStageEl.offsetHeight || state.snapshot?.settings?.panelHeight || 204;
     toastEl.style.top = `${Math.max(16, stageH - 42)}px`;
     toastEl.classList.add('visible');
     if (state.toastTimer) clearTimeout(state.toastTimer);
     state.toastTimer = setTimeout(() => {
-      toastEl.classList.remove('visible');
-    }, 2000);
+      toastEl.classList.remove('visible', 'interactive');
+    }, canUndo ? 5000 : 2000);
+  }
+
+  // 点击轻提示里的「撤销」按钮恢复最近删除的便签
+  toastEl.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-undo-delete]')) {
+      toastEl.classList.remove('visible', 'interactive');
+      await window.clipline.undoDelete();
+    }
+  });
+
+  /**
+   * 同步外观主题到文档根节点（支持深色毛玻璃 / 浅色便利贴 / 跟随系统）
+   */
+  const systemLightMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+  function applyTheme(themeMode) {
+    const mode = themeMode || state.snapshot?.settings?.themeMode || 'dark';
+    const isLight = mode === 'light' || (mode === 'system' && Boolean(systemLightMedia?.matches));
+    document.documentElement.dataset.theme = isLight ? 'light' : 'dark';
+  }
+  if (systemLightMedia) {
+    systemLightMedia.addEventListener('change', () => applyTheme());
+  }
+
+  /**
+   * 获取当前全部可用新建模板列表
+   */
+  function getTemplates() {
+    const list = state.snapshot?.settings?.templates;
+    return Array.isArray(list) && list.length > 0 ? list : DEFAULT_TEMPLATES;
+  }
+
+  /**
+   * 获取当前选中的新建模板对象
+   */
+  function getActiveTemplate() {
+    const list = getTemplates();
+    return list.find((t) => t.id === state.composer.templateId) || list[0];
   }
 
   /**
@@ -230,6 +284,7 @@
    */
   function applyLayoutVars() {
     if (!state.snapshot) return;
+    applyTheme(state.snapshot.settings.themeMode);
     const { panelHeight, cardHeight, cardWidth, isWrapMode, dockEdge = 'top' } = state.snapshot.settings;
     const isVertical = dockEdge === 'left' || dockEdge === 'right';
     document.documentElement.style.setProperty('--panel-height', `${panelHeight}px`);
@@ -304,12 +359,20 @@
     leftMenuEl.classList.toggle('compact-grid', isVertical);
 
     let fourthBlock = '';
-    if (state.showingHistory && completedCount > 0) {
+    if (state.showingHistory) {
+      // 历史视图下提供一键复制本周周报（Markdown）与清空按钮
       fourthBlock = `
-        <button class="menu-row danger" data-action="clear-completed" title="清空所有已完成便签">
-          <span class="menu-icon">${ICONS.trash}</span>
-          <span>清空</span>
-        </button>
+        <div class="menu-split-row">
+          <button class="menu-row active-green" data-action="copy-weekly-report" title="一键复制本周已完成与进行中周报（Markdown）">
+            <span class="menu-icon">${ICONS.copy}</span>
+            <span>周报</span>
+          </button>
+          ${
+            completedCount > 0
+              ? `<button class="menu-row danger icon-only" data-action="clear-completed" title="清空所有已完成便签">${ICONS.trash}</button>`
+              : ''
+          }
+        </div>
       `;
     } else if (state.isSearching) {
       fourthBlock = `
@@ -412,8 +475,9 @@
       topRightHtml = `
         <div class="card-top-actions">
           <div class="card-hover-actions always-show">
+            <button class="circle-btn" data-card-action="copy-md" data-task-id="${item.id}" title="复制进度（Markdown）">${ICONS.copy}</button>
             <button class="circle-btn" data-card-action="restore" data-task-id="${item.id}" title="恢复为待办">${ICONS.undo}</button>
-            <button class="circle-btn red" data-card-action="delete" data-task-id="${item.id}" title="永久删除">${ICONS.trash}</button>
+            <button class="circle-btn red" data-card-action="delete" data-task-id="${item.id}" title="删除（5 秒内可撤销）">${ICONS.trash}</button>
           </div>
         </div>
       `;
@@ -431,9 +495,16 @@
     }
 
     const reminderBadgeHtml = item.reminderText
-      ? `<span class="reminder-badge ${isDue ? 'due' : ''}" title="${
-          item.reminderExactTimeText ? `提醒时间：${escapeHtml(item.reminderExactTimeText)}` : ''
-        }">${escapeHtml(item.reminderText)}</span>`
+      ? `<span class="reminder-badge-group">
+           <span class="reminder-badge ${isDue ? 'due' : ''}" title="${
+             item.reminderExactTimeText ? `提醒时间：${escapeHtml(item.reminderExactTimeText)}` : ''
+           }">${escapeHtml(item.reminderText)}</span>
+           ${
+             isDue && !item.isCompleted
+               ? `<button class="snooze-pill" data-card-snooze="10" data-task-id="${item.id}" title="推迟 10 分钟后再提醒">+10分</button>`
+               : ''
+           }
+         </span>`
       : '';
 
     let innerCardHtml = '';
@@ -505,7 +576,24 @@
 
       const moreBtnHtml =
         !reminderBadgeHtml && !item.isCompleted
-          ? `<button class="more-btn" data-card-action="more" data-task-id="${item.id}" title="添加图片或删除">${ICONS.more}</button>`
+          ? `<button class="more-btn" data-card-action="more" data-task-id="${item.id}" title="贴桌面、分享图、添加图片或删除">${ICONS.more}</button>`
+          : '';
+
+      // 正文或子步骤中含链接时渲染一键直达胶囊
+      const cardUrls = window.ClipLineExtras
+        ? window.ClipLineExtras.extractUrls([item.body, ...(item.checklist || []).map((s) => s.text)])
+        : [];
+      const cardLinksHtml =
+        cardUrls.length > 0
+          ? `<div class="link-pills">${cardUrls
+              .slice(0, 2)
+              .map(
+                (u) =>
+                  `<button class="link-pill" data-open-url="${escapeHtml(u)}" title="浏览器打开：${escapeHtml(u)}">🔗 ${escapeHtml(
+                    window.ClipLineExtras.shortUrlLabel(u)
+                  )}</button>`
+              )
+              .join('')}</div>`
           : '';
 
       innerCardHtml = `
@@ -522,6 +610,7 @@
               ? `<div class="card-body-text ${item.isCompleted ? 'completed' : ''} ${!item.title ? 'pad-right' : ''}" style="-webkit-line-clamp:${bodyClamp}">${escapeHtml(item.body)}</div>`
               : ''
           }
+          ${cardLinksHtml}
           ${checklistHtml}
           <div class="card-spacer"></div>
           <div class="card-footer">
@@ -638,27 +727,41 @@
   async function submitComposer() {
     const c = state.composer;
     if (!c.title.trim() && !c.body.trim() && !c.imageDataUrl) return;
-    // 按当前新建类型模板生成默认子步骤清单（需求带预设步骤，事项为空）
-    const tpl = COMPOSER_TEMPLATES[c.template] || COMPOSER_TEMPLATES.requirement;
-    const checklist = tpl.steps.map((text) => ({ text }));
+    // 按当前自定义模板生成默认子步骤清单
+    const tpl = getActiveTemplate();
+    const checklist = (tpl.steps || []).map((text) => ({ text }));
+    // 未手动指定提醒时间时，尝试应用自然语言自动识别的提醒时间
+    let resolvedDate = c.reminderDate;
+    let resolvedMins = c.reminderMinutes;
+    if (!resolvedDate && !resolvedMins && window.ClipLineExtras) {
+      const autoRem = window.ClipLineExtras.parseNaturalReminder(`${c.title} ${c.body}`);
+      if (autoRem) {
+        resolvedDate = autoRem.iso;
+        resolvedMins = null;
+      }
+    }
     await window.clipline.addTask({
       title: c.title,
       body: c.body,
       imageDataUrl: c.imageDataUrl,
       priority: c.priority,
       checklist,
-      reminderMinutes: c.reminderMinutes,
-      reminderDate: c.reminderDate
+      reminderMinutes: resolvedMins,
+      reminderDate: resolvedDate,
+      reminderRepeat: c.reminderRepeat
     });
     state.composer = {
-      // 提交后重置新建类型模板为默认「需求」
-      template: 'requirement',
+      templateId: tpl.id,
+      showTemplateEditor: false,
+      editTplName: '',
+      editTplSteps: '',
       title: '',
       body: '',
       imageDataUrl: null,
       priority: 'normal',
       reminderMinutes: null,
       reminderDate: null,
+      reminderRepeat: 'none',
       showReminderEditor: false,
       reminderMode: 'countdown',
       customValue: '1',
@@ -691,25 +794,49 @@
 
     const { type } = state.popover;
 
-    // 1. 新建便签浮层
+    // 1. 新建便签浮层（支持自定义默认模板 + 周期提醒）
     if (type === 'composer') {
       const c = state.composer;
       const pri = PRIORITY_META[c.priority] || PRIORITY_META.normal;
-      // 读取当前新建类型模板信息，用于渲染分段切换与默认子步骤提示
-      const tpl = COMPOSER_TEMPLATES[c.template] || COMPOSER_TEMPLATES.requirement;
+      const templates = getTemplates();
+      const tpl = getActiveTemplate();
+      const tplHint = tpl.steps && tpl.steps.length > 0 ? tpl.steps.join(' · ') : '无默认子步骤';
       const canSubmit = Boolean(c.title.trim() || c.body.trim() || c.imageDataUrl);
       const anchor = document.getElementById('btnNewTask')?.getBoundingClientRect();
       const dockEdge = state.snapshot?.settings?.dockEdge || 'top';
       // 适配四边停靠自动计算新建浮层位置并钳制在窗口可视范围内
       const rawLeft = dockEdge === 'right' ? (anchor ? anchor.left - 338 : 12) : anchor ? anchor.right + 12 : 124;
       const rawTop = dockEdge === 'bottom' ? (anchor ? anchor.top - 120 : 12) : 12;
-      const pos = clampPopoverPosition(rawLeft, rawTop, 326, 260);
+      const pos = clampPopoverPosition(rawLeft, rawTop, 336, 300);
       const left = pos.left;
       const top = pos.top;
+
+      const templateEditorHtml = c.showTemplateEditor
+        ? `
+          <div class="template-editor-box">
+            <div class="custom-reminder-row">
+              <input id="tplNameInput" class="dark-input" style="flex:1" placeholder="模板名称" value="${escapeHtml(c.editTplName)}" />
+              <button class="small-btn primary" data-tpl-save="1">保存</button>
+              <button class="small-btn" data-tpl-add="1">+ 新增</button>
+              ${templates.length > 1 ? '<button class="small-btn danger" data-tpl-del="1">删</button>' : ''}
+            </div>
+            <textarea id="tplStepsInput" class="template-steps-textarea" placeholder="默认子步骤（每行一条，留空则无默认步骤）">${escapeHtml(c.editTplSteps)}</textarea>
+          </div>
+        `
+        : `<div class="composer-template-hint" style="margin-bottom:6px">${escapeHtml(tplHint)}</div>`;
 
       const reminderEditorHtml = c.showReminderEditor
         ? `
           <div class="reminder-editor-box">
+            <div class="repeat-row">
+              <span class="repeat-label">重复</span>
+              <div class="segmented" style="flex:1">
+                ${REPEAT_OPTIONS.map(
+                  (r) =>
+                    `<button class="${c.reminderRepeat === r.value ? 'active' : ''}" data-comp-rem-repeat="${r.value}">${r.label}</button>`
+                ).join('')}
+              </div>
+            </div>
             <div class="segmented">
               <button class="${c.reminderMode === 'countdown' ? 'active' : ''}" data-comp-rem-mode="countdown">倒计时</button>
               <button class="${c.reminderMode === 'exact' ? 'active' : ''}" data-comp-rem-mode="exact">指定时间</button>
@@ -762,12 +889,19 @@
         <div class="popover-backdrop" data-close-popover="1"></div>
         <div class="popover-panel composer-popover" style="left:${left}px;top:${top}px">
           <div class="composer-template-row">
-            <div class="segmented composer-template-seg">
-              <button class="${c.template === 'requirement' ? 'active' : ''}" data-comp-template="requirement">需求</button>
-              <button class="${c.template === 'matter' ? 'active' : ''}" data-comp-template="matter">事项</button>
+            <div class="template-pills">
+              ${templates
+                .map(
+                  (t) =>
+                    `<button class="template-pill ${t.id === tpl.id ? 'active' : ''}" data-comp-template="${escapeHtml(t.id)}">${escapeHtml(t.name)}</button>`
+                )
+                .join('')}
             </div>
-            <span class="composer-template-hint">${escapeHtml(tpl.hint)}</span>
+            <button class="small-btn" data-comp-toggle-tpl-editor="1" title="自定义模板默认子步骤 / 新增模板">${
+              c.showTemplateEditor ? '完成' : '自定义'
+            }</button>
           </div>
+          ${templateEditorHtml}
           <input id="composerTitle" class="composer-title" placeholder="便签标题（可选）" value="${escapeHtml(c.title)}" />
           ${
             c.imageDataUrl
@@ -781,7 +915,8 @@
               `
               : ''
           }
-          <textarea id="composerBody" class="composer-body" placeholder="输入内容（支持 Ctrl+Enter 快速挂上）...">${escapeHtml(c.body)}</textarea>
+          <textarea id="composerBody" class="composer-body" placeholder="输入内容（支持「明天下午3点 评审」自动设提醒、Ctrl+Enter 挂上）...">${escapeHtml(c.body)}</textarea>
+          <div id="composerAutoRemHint" class="natural-rem-chip" style="display:none"></div>
           <div class="composer-actions">
             <button class="small-btn" data-comp-priority="1" title="切换优先级">
               <span class="priority-dot" style="background:${pri.color}"></span>
@@ -810,11 +945,32 @@
       }
       const d = state.reminderDraft;
       const rect = state.popover.anchorRect || { left: 200, bottom: 56 };
-      const pos = clampPopoverPosition(rect.left - 220, rect.bottom + 8, 296, 178);
+      const pos = clampPopoverPosition(rect.left - 220, rect.bottom + 8, 304, 240);
 
       popoverHostEl.innerHTML = `
         <div class="popover-backdrop" data-close-popover="1"></div>
-        <div class="popover-panel" style="width:296px;left:${pos.left}px;top:${pos.top}px">
+        <div class="popover-panel" style="width:304px;left:${pos.left}px;top:${pos.top}px">
+          ${
+            item.reminderAt
+              ? `
+                <div class="repeat-row" style="margin-bottom:8px">
+                  <span class="repeat-label">推迟</span>
+                  <button class="small-btn" data-rem-snooze="10">+10分</button>
+                  <button class="small-btn" data-rem-snooze="30">+30分</button>
+                  <button class="small-btn" data-rem-snooze="60">+1小时</button>
+                </div>
+              `
+              : ''
+          }
+          <div class="repeat-row" style="margin-bottom:8px">
+            <span class="repeat-label">重复</span>
+            <div class="segmented" style="flex:1">
+              ${REPEAT_OPTIONS.map(
+                (r) =>
+                  `<button class="${d.repeatRule === r.value ? 'active' : ''}" data-rem-repeat="${r.value}">${r.label}</button>`
+              ).join('')}
+            </div>
+          </div>
           <div class="segmented" style="margin-bottom:9px">
             <button class="${d.mode === 'countdown' ? 'active' : ''}" data-rem-mode="countdown">倒计时</button>
             <button class="${d.mode === 'exact' ? 'active' : ''}" data-rem-mode="exact">指定时间</button>
@@ -912,6 +1068,10 @@
       popoverHostEl.innerHTML = `
         <div class="popover-backdrop" data-close-popover="1"></div>
         <div class="popover-panel context-menu" style="left:${pos.left}px;top:${pos.top}px">
+          <button class="context-menu-item" data-card-menu="open-sticker">撕下贴桌面（贴纸模式）</button>
+          <button class="context-menu-item" data-card-menu="share-img">生成精美分享图</button>
+          <button class="context-menu-item" data-card-menu="copy-md">复制进度（Markdown）</button>
+          <div class="context-menu-sep"></div>
           <button class="context-menu-item" data-card-menu="paste-img">粘贴剪贴板图片</button>
           <button class="context-menu-item" data-card-menu="pick-img">选择本地图片...</button>
           ${
@@ -938,7 +1098,19 @@
       if (!submitEl) return;
       const c = state.composer;
       submitEl.disabled = !(c.title.trim() || c.body.trim() || c.imageDataUrl);
+      // 实时刷新自然语言提醒识别提示条
+      const hintEl = document.getElementById('composerAutoRemHint');
+      if (hintEl && window.ClipLineExtras) {
+        const auto = !c.reminderMinutes && !c.reminderDate ? window.ClipLineExtras.parseNaturalReminder(`${c.title} ${c.body}`) : null;
+        if (auto) {
+          hintEl.textContent = `✨ 自动识别提醒：${auto.displayText}（${auto.matchedText}）`;
+          hintEl.style.display = 'block';
+        } else {
+          hintEl.style.display = 'none';
+        }
+      }
     };
+    syncSubmitDisabled();
 
     if (titleEl) {
       titleEl.addEventListener('input', (e) => {
@@ -1011,6 +1183,8 @@
       // 切换单行横向滚动 / 超出屏幕自动换行
       const nextWrap = !state.snapshot.settings.isWrapMode;
       await window.clipline.setWrapMode(nextWrap);
+    } else if (action === 'copy-weekly-report') {
+      await window.clipline.copyWeeklyReport();
     } else if (action === 'clear-completed') {
       await window.clipline.clearCompleted();
     } else if (action === 'open-search') {
@@ -1045,6 +1219,14 @@
       return;
     }
 
+    // 点击卡片内的链接胶囊直接在系统浏览器打开，不触发打开详情窗
+    const urlBtn = e.target.closest('[data-open-url]');
+    if (urlBtn) {
+      e.stopPropagation();
+      await window.clipline.openExternalUrl(urlBtn.dataset.openUrl);
+      return;
+    }
+
     const stepBtn = e.target.closest('[data-step-toggle]');
     if (stepBtn) {
       e.stopPropagation();
@@ -1057,6 +1239,14 @@
       return;
     }
 
+    // 卡片到期徽标旁的「+10分」一键推迟按钮
+    const snoozeBtn = e.target.closest('[data-card-snooze]');
+    if (snoozeBtn) {
+      e.stopPropagation();
+      await window.clipline.snoozeReminder(snoozeBtn.dataset.taskId, Number(snoozeBtn.dataset.cardSnooze));
+      return;
+    }
+
     const actionBtn = e.target.closest('[data-card-action]');
     if (actionBtn) {
       e.stopPropagation();
@@ -1065,6 +1255,8 @@
 
       if (action === 'cycle-priority') {
         await window.clipline.cyclePriority(taskID);
+      } else if (action === 'copy-md') {
+        await window.clipline.copyTaskMarkdown(taskID);
       } else if (action === 'complete') {
         await window.clipline.completeTask(taskID);
       } else if (action === 'restore') {
@@ -1076,6 +1268,7 @@
         const defaultDate = item?.reminderAt ? new Date(item.reminderAt) : new Date(Date.now() + 3600 * 1000);
         const minDate = new Date(Date.now() + 60 * 1000);
         state.reminderDraft.exactDateValue = toDateTimeLocalValue(defaultDate > minDate ? defaultDate : minDate);
+        state.reminderDraft.repeatRule = item?.reminderRepeat || 'none';
         state.popover = {
           type: 'reminder',
           taskID,
@@ -1113,14 +1306,73 @@
     }
 
     // 新建浮层内部动作
-    // 切换新建便签类型模板（需求 / 事项）并刷新浮层提示
+    // 切换新建自定义模板并同步编辑草稿
     const compTplBtn = e.target.closest('[data-comp-template]');
     if (compTplBtn) {
-      const nextTpl = compTplBtn.dataset.compTemplate;
-      if (COMPOSER_TEMPLATES[nextTpl]) {
-        state.composer.template = nextTpl;
+      const nextTplId = compTplBtn.dataset.compTemplate;
+      const found = getTemplates().find((t) => t.id === nextTplId);
+      if (found) {
+        state.composer.templateId = found.id;
+        if (state.composer.showTemplateEditor) {
+          state.composer.editTplName = found.name;
+          state.composer.editTplSteps = (found.steps || []).join('\n');
+        }
         renderPopover();
       }
+      return;
+    }
+    if (e.target.closest('[data-comp-toggle-tpl-editor]')) {
+      const tpl = getActiveTemplate();
+      state.composer.showTemplateEditor = !state.composer.showTemplateEditor;
+      if (state.composer.showTemplateEditor) {
+        state.composer.editTplName = tpl.name;
+        state.composer.editTplSteps = (tpl.steps || []).join('\n');
+      }
+      renderPopover();
+      return;
+    }
+    if (e.target.closest('[data-tpl-save]')) {
+      const tpl = getActiveTemplate();
+      const name = (document.getElementById('tplNameInput')?.value || '').trim();
+      const steps = (document.getElementById('tplStepsInput')?.value || '')
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (name) {
+        await window.clipline.saveTemplate(tpl.id, name, steps);
+        state.composer.showTemplateEditor = false;
+        renderPopover();
+      }
+      return;
+    }
+    if (e.target.closest('[data-tpl-add]')) {
+      const tpl = getActiveTemplate();
+      const rawName = (document.getElementById('tplNameInput')?.value || '').trim();
+      const name = !rawName || rawName === tpl.name ? `模板${getTemplates().length + 1}` : rawName;
+      const steps = (document.getElementById('tplStepsInput')?.value || '')
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const added = await window.clipline.addTemplate(name, steps);
+      if (added && added.id) {
+        state.composer.templateId = added.id;
+      }
+      state.composer.showTemplateEditor = false;
+      renderPopover();
+      return;
+    }
+    if (e.target.closest('[data-tpl-del]')) {
+      const tpl = getActiveTemplate();
+      await window.clipline.deleteTemplate(tpl.id);
+      state.composer.templateId = getTemplates().find((t) => t.id !== tpl.id)?.id || 'requirement';
+      state.composer.showTemplateEditor = false;
+      renderPopover();
+      return;
+    }
+    const compRepeatBtn = e.target.closest('[data-comp-rem-repeat]');
+    if (compRepeatBtn) {
+      state.composer.reminderRepeat = compRepeatBtn.dataset.compRemRepeat;
+      renderPopover();
       return;
     }
     if (e.target.closest('[data-comp-priority]')) {
@@ -1206,7 +1458,19 @@
       return;
     }
 
-    // 卡片提醒弹窗动作
+    // 卡片提醒弹窗动作（支持推迟与周期重复）
+    const remSnoozeBtn = e.target.closest('[data-rem-snooze]');
+    if (remSnoozeBtn && state.popover?.taskID) {
+      await window.clipline.snoozeReminder(state.popover.taskID, Number(remSnoozeBtn.dataset.remSnooze));
+      closePopover();
+      return;
+    }
+    const remRepeatBtn = e.target.closest('[data-rem-repeat]');
+    if (remRepeatBtn) {
+      state.reminderDraft.repeatRule = remRepeatBtn.dataset.remRepeat;
+      renderPopover();
+      return;
+    }
     const remModeBtn = e.target.closest('[data-rem-mode]');
     if (remModeBtn) {
       state.reminderDraft.mode = remModeBtn.dataset.remMode;
@@ -1215,7 +1479,11 @@
     }
     const remPresetBtn = e.target.closest('[data-rem-preset]');
     if (remPresetBtn && state.popover?.taskID) {
-      await window.clipline.setReminderMinutes(state.popover.taskID, Number(remPresetBtn.dataset.remPreset));
+      await window.clipline.setReminderMinutes(
+        state.popover.taskID,
+        Number(remPresetBtn.dataset.remPreset),
+        state.reminderDraft.repeatRule
+      );
       closePopover();
       return;
     }
@@ -1230,7 +1498,7 @@
       if (val > 0) {
         state.reminderDraft.customValue = String(val);
         state.reminderDraft.customUnit = unit;
-        await window.clipline.setReminderMinutes(state.popover.taskID, val * unit);
+        await window.clipline.setReminderMinutes(state.popover.taskID, val * unit, state.reminderDraft.repeatRule);
         closePopover();
       }
       return;
@@ -1240,7 +1508,11 @@
       if (raw) {
         const parsed = new Date(raw);
         if (!Number.isNaN(parsed.getTime())) {
-          await window.clipline.setReminderDate(state.popover.taskID, parsed.toISOString());
+          await window.clipline.setReminderDate(
+            state.popover.taskID,
+            parsed.toISOString(),
+            state.reminderDraft.repeatRule
+          );
           closePopover();
         }
       }
@@ -1266,7 +1538,18 @@
       const taskID = state.popover.taskID;
       const action = cardMenuBtn.dataset.cardMenu;
       closePopover();
-      if (action === 'paste-img') {
+      if (action === 'open-sticker') {
+        await window.clipline.openStickyNote(taskID);
+      } else if (action === 'share-img') {
+        const item = state.snapshot?.items.find((it) => it.id === taskID);
+        if (item && window.ClipLineExtras) {
+          const isLight = document.documentElement.dataset.theme === 'light';
+          const dataUrl = await window.ClipLineExtras.renderShareCardDataUrl(item, isLight, toFileUrl);
+          await window.clipline.copyImageDataUrl(dataUrl);
+        }
+      } else if (action === 'copy-md') {
+        await window.clipline.copyTaskMarkdown(taskID);
+      } else if (action === 'paste-img') {
         const dataUrl = await window.clipline.readClipboardImage();
         if (dataUrl) {
           await window.clipline.attachImageFromDataUrl(taskID, dataUrl);

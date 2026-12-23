@@ -94,16 +94,74 @@
     }, 2000);
   }
 
+  // 提醒重复周期文案配置
+  const REPEAT_OPTIONS = [
+    { value: 'none', label: '不重复' },
+    { value: 'daily', label: '每天' },
+    { value: 'weekdays', label: '工作日' }
+  ];
+
+  // 外观主题同步（支持深色毛玻璃 / 浅色便利贴 / 跟随系统）
+  const systemLightMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+  function applyTheme(themeMode) {
+    const mode = themeMode || state.themeMode || 'dark';
+    state.themeMode = mode;
+    const isLight = mode === 'light' || (mode === 'system' && Boolean(systemLightMedia?.matches));
+    document.documentElement.dataset.theme = isLight ? 'light' : 'dark';
+  }
+  if (systemLightMedia) {
+    systemLightMedia.addEventListener('change', () => applyTheme());
+  }
+
   /**
-   * 同步输入框内容回写存储（防抖由输入高频时直接触发本地原子写入即可保持实时性）
+   * 同步输入框内容回写存储并短暂提示「已自动保存」
    */
   let saveDebounce = null;
+  let autoSavedTimer = null;
+  function flashAutoSaved() {
+    state.autoSaved = true;
+    const el = document.getElementById('autoSavedBadge');
+    if (el) el.classList.add('visible');
+    if (autoSavedTimer) clearTimeout(autoSavedTimer);
+    autoSavedTimer = setTimeout(() => {
+      state.autoSaved = false;
+      const badge = document.getElementById('autoSavedBadge');
+      if (badge) badge.classList.remove('visible');
+    }, 1800);
+  }
+
   function scheduleAutoSave() {
     if (!state.item) return;
     if (saveDebounce) clearTimeout(saveDebounce);
-    saveDebounce = setTimeout(() => {
-      window.clipline.updateTask(taskID, state.titleDraft, state.bodyDraft);
-    }, 120);
+    saveDebounce = setTimeout(async () => {
+      await window.clipline.updateTask(taskID, state.titleDraft, state.bodyDraft);
+      flashAutoSaved();
+    }, 180);
+  }
+
+  /**
+   * 关窗前兜底刷新所有未提交的标题、正文、编辑中子步骤与新增子步骤草稿
+   */
+  async function flushPendingEdits() {
+    if (!state.item) return;
+    if (saveDebounce) {
+      clearTimeout(saveDebounce);
+      saveDebounce = null;
+    }
+    if (state.editingStepId) {
+      const editText = (state.editingStepText || '').trim();
+      const stepId = state.editingStepId;
+      state.editingStepId = null;
+      if (editText) {
+        await window.clipline.updateChecklistItemText(taskID, stepId, editText);
+      }
+    }
+    if (state.newStepDraft.trim()) {
+      const raw = state.newStepDraft;
+      state.newStepDraft = '';
+      await window.clipline.addChecklistItem(taskID, raw);
+    }
+    await window.clipline.updateTask(taskID, state.titleDraft, state.bodyDraft);
   }
 
   /**
@@ -111,14 +169,7 @@
    */
   async function saveAndClose() {
     if (!state.item) return;
-    if (saveDebounce) clearTimeout(saveDebounce);
-    const pendingStep = state.newStepDraft.trim();
-    if (pendingStep) {
-      // 保存窗口时同步提交未回车的子步骤草稿（支持多行批量拆分写入）
-      await window.clipline.addChecklistItem(taskID, state.newStepDraft);
-      state.newStepDraft = '';
-    }
-    await window.clipline.updateTask(taskID, state.titleDraft, state.bodyDraft);
+    await flushPendingEdits();
     window.clipline.showToast('已保存便签');
     window.clipline.detailClose(taskID);
   }
@@ -172,14 +223,35 @@
     if (state.popover.type === 'reminder') {
       const d = state.reminderDraft;
       const rect = state.popover.anchorRect || { left: 160, top: 320 };
-      const width = 296;
-      const height = 178;
+      const width = 304;
+      const height = 240;
       const left = Math.min(Math.max(8, rect.left - 40), window.innerWidth - width - 10);
       const top = Math.max(10, rect.top - height - 8);
 
       popoverHostEl.innerHTML = `
         <div class="popover-backdrop" data-close-popover="1"></div>
         <div class="popover-panel" style="width:${width}px;left:${left}px;top:${top}px">
+          ${
+            state.item.reminderAt
+              ? `
+                <div class="repeat-row" style="margin-bottom:8px">
+                  <span class="repeat-label">推迟</span>
+                  <button class="small-btn" data-rem-snooze="10">+10分</button>
+                  <button class="small-btn" data-rem-snooze="30">+30分</button>
+                  <button class="small-btn" data-rem-snooze="60">+1小时</button>
+                </div>
+              `
+              : ''
+          }
+          <div class="repeat-row" style="margin-bottom:8px">
+            <span class="repeat-label">重复</span>
+            <div class="segmented" style="flex:1">
+              ${REPEAT_OPTIONS.map(
+                (r) =>
+                  `<button class="${(d.repeatRule || 'none') === r.value ? 'active' : ''}" data-rem-repeat="${r.value}">${r.label}</button>`
+              ).join('')}
+            </div>
+          </div>
           <div class="segmented" style="margin-bottom:9px">
             <button class="${d.mode === 'countdown' ? 'active' : ''}" data-rem-mode="countdown">倒计时</button>
             <button class="${d.mode === 'exact' ? 'active' : ''}" data-rem-mode="exact">指定时间</button>
@@ -252,6 +324,7 @@
         const pctClass = step.isDone ? 'done' : inProgress ? 'in-progress' : '';
 
         const isDraggingStep = state.stepDrag.active && state.stepDrag.stepID === step.id;
+        const isEditingStep = state.editingStepId === step.id;
         const dragStyle = isDraggingStep ? `style="--step-drag-y:${state.stepDrag.visualOffsetY}px"` : '';
 
         return `
@@ -259,9 +332,13 @@
             <div class="checklist-step-row">
               <span class="step-grip" title="上下拖动调整子步骤顺序">${ICONS.grip}</span>
               <button data-toggle-step="${step.id}" style="color:${iconColor};display:inline-flex">${icon}</button>
-              <div class="checklist-step-text ${step.isDone ? 'done' : ''}">${escapeHtml(step.text)}</div>
+              ${
+                isEditingStep
+                  ? `<input id="stepInlineEdit" class="step-inline-edit" data-edit-step-id="${step.id}" value="${escapeHtml(state.editingStepText || '')}" />`
+                  : `<div class="checklist-step-text ${step.isDone ? 'done' : ''}" data-dblclick-step="${step.id}" title="双击可原地改字">${escapeHtml(step.text)}</div>`
+              }
               <button class="step-pct-btn ${pctClass}" data-open-step-pct="${step.id}" title="点击设置该子步骤完成百分比">${step.progress}%</button>
-              <button data-del-step="${step.id}" style="color:rgba(255,255,255,0.38);display:inline-flex" title="删除步骤">${ICONS.close}</button>
+              <button data-del-step="${step.id}" class="step-del-btn" title="删除步骤">${ICONS.close}</button>
             </div>
             ${
               inProgress
@@ -281,15 +358,23 @@
         </button>
         ${
           item.reminderText
-            ? `<span class="reminder-badge ${item.isReminderDue ? 'due' : ''}" style="font-size:10.5px;padding:3.5px 8px" title="${
-                item.reminderExactTimeText ? `提醒时间：${escapeHtml(item.reminderExactTimeText)}` : ''
-              }">${escapeHtml(item.reminderText)}</span>`
+            ? `<span class="reminder-badge-group">
+                 <span class="reminder-badge ${item.isReminderDue ? 'due' : ''}" style="font-size:10.5px;padding:3.5px 8px" title="${
+                   item.reminderExactTimeText ? `提醒时间：${escapeHtml(item.reminderExactTimeText)}` : ''
+                 }">${escapeHtml(item.reminderText)}</span>
+                 ${
+                   item.isReminderDue && !item.isCompleted
+                     ? `<button class="snooze-pill" data-detail-snooze="10">+10分</button><button class="snooze-pill" data-detail-snooze="60">+1h</button>`
+                     : ''
+                 }
+               </span>`
             : ''
         }
         <div class="detail-timestamps">
-          <span>创建于 ${escapeHtml(item.createdFullTimeText)}</span>
+          <span><em id="autoSavedBadge" class="auto-saved-badge ${state.autoSaved ? 'visible' : ''}">已自动保存 · </em>创建于 ${escapeHtml(item.createdFullTimeText)}</span>
           ${item.completedFullTimeText ? `<span class="done">完成于 ${escapeHtml(item.completedFullTimeText)}</span>` : ''}
         </div>
+        <button class="win-ctrl-btn" data-detail-action="open-sticker" title="撕下贴桌面（极简透明贴纸模式）">❐</button>
         <button class="win-ctrl-btn ${state.isFloating ? 'pinned' : ''}" data-detail-action="toggle-float" title="${
       state.isFloating ? '已置顶（点击取消置顶）' : '未置顶（点击保持置顶）'
     }">${state.isFloating ? ICONS.pinFill : ICONS.pinOff}</button>
@@ -306,6 +391,7 @@
             <div class="detail-image-box">
               <img src="${toFileUrl(item.imagePath)}" alt="" />
               <div class="detail-image-actions">
+                <button data-detail-action="annotate-img">标注</button>
                 <button data-detail-action="copy-img">复制</button>
                 <button data-detail-action="replace-img">替换</button>
                 <button class="danger" data-detail-action="remove-img">移除</button>
@@ -317,6 +403,21 @@
 
       <textarea id="detailBody" class="detail-body-input" placeholder="写下具体事项、细节或把图片拖到这里...">${escapeHtml(state.bodyDraft)}</textarea>
 
+      ${(() => {
+        const urls = window.ClipLineExtras
+          ? window.ClipLineExtras.extractUrls([state.bodyDraft, ...(item.checklist || []).map((s) => s.text)])
+          : [];
+        if (urls.length === 0) return '';
+        return `<div class="link-pills">${urls
+          .map(
+            (u) =>
+              `<button class="link-pill" data-open-url="${escapeHtml(u)}" title="浏览器打开：${escapeHtml(u)}">🔗 ${escapeHtml(
+                window.ClipLineExtras.shortUrlLabel(u)
+              )}</button>`
+          )
+          .join('')}</div>`;
+      })()}
+
       <div class="checklist-panel">
         <div class="checklist-head">
           <span>子步骤清单</span>
@@ -325,6 +426,7 @@
               ? `<span class="progress-text ${isAllDone ? 'all-done' : ''}">${escapeHtml(item.checklistProgressText)}</span>`
               : ''
           }
+          <span style="margin-left:auto;font-size:9.5px;opacity:0.6">双击改字 · 拖动排序</span>
         </div>
         ${
           item.checklistProgressRatio !== null && item.checklistProgressRatio !== undefined
@@ -341,11 +443,13 @@
       </div>
 
       <div class="detail-footer">
-        <button class="toolbar-pill" data-detail-action="paste-img">粘贴图片</button>
-        <button class="toolbar-pill" data-detail-action="pick-img">选图</button>
+        <button class="toolbar-pill icon-pill" data-detail-action="paste-img" title="粘贴剪贴板图片">📋</button>
+        <button class="toolbar-pill icon-pill" data-detail-action="pick-img" title="选择本地图片">🖼</button>
         <button class="toolbar-pill" id="btnDetailReminder" data-detail-action="open-reminder" style="${
-          item.reminderAt ? 'color:rgb(255, 209, 92)' : ''
+          item.reminderAt ? 'color:rgb(235, 165, 38)' : ''
         }">提醒</button>
+        <button class="toolbar-pill icon-pill" data-detail-action="copy-md" title="复制便签进度（Markdown）">📄</button>
+        <button class="toolbar-pill" data-detail-action="share-img" title="生成精美木夹子分享图复制到剪贴板">分享图</button>
         <div style="flex:1"></div>
         <button class="toolbar-pill accent" data-detail-action="save-close" title="保存并关闭窗口 (Ctrl+S)">
           ${ICONS.save}
@@ -383,6 +487,39 @@
     const titleInput = document.getElementById('detailTitle');
     const bodyInput = document.getElementById('detailBody');
     const stepInput = document.getElementById('newStepInput');
+    const inlineEdit = document.getElementById('stepInlineEdit');
+
+    if (inlineEdit) {
+      inlineEdit.focus();
+      inlineEdit.setSelectionRange(inlineEdit.value.length, inlineEdit.value.length);
+      const commitInline = async () => {
+        const sid = state.editingStepId;
+        const val = inlineEdit.value.trim();
+        state.editingStepId = null;
+        if (sid && val) {
+          await window.clipline.updateChecklistItemText(taskID, sid, val);
+          flashAutoSaved();
+        } else {
+          render();
+        }
+      };
+      inlineEdit.addEventListener('input', (e) => {
+        state.editingStepText = e.target.value;
+      });
+      inlineEdit.addEventListener('keydown', async (e) => {
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          await commitInline();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          state.editingStepId = null;
+          render();
+        }
+      });
+      inlineEdit.addEventListener('blur', () => {
+        if (state.editingStepId) commitInline();
+      });
+    }
 
     if (titleInput) {
       titleInput.addEventListener('input', (e) => {
@@ -511,11 +648,36 @@
     render();
   });
 
+  // 双击子步骤文字进入原地编辑态
+  rootEl.addEventListener('dblclick', (e) => {
+    const stepTextEl = e.target.closest('[data-dblclick-step]');
+    if (!stepTextEl || !state.item) return;
+    const stepId = stepTextEl.dataset.dblclickStep;
+    const step = (state.item.checklist || []).find((s) => s.id === stepId);
+    if (!step) return;
+    state.editingStepId = stepId;
+    state.editingStepText = step.text;
+    render();
+  });
+
   // ==================== 按钮与弹窗事件委托 ====================
 
   rootEl.addEventListener('click', async (e) => {
     if (state.stepDrag.justDragged) {
       state.stepDrag.justDragged = false;
+      return;
+    }
+    // 点击正文/子步骤外链胶囊直接用默认浏览器打开
+    const urlBtn = e.target.closest('[data-open-url]');
+    if (urlBtn) {
+      await window.clipline.openExternalUrl(urlBtn.dataset.openUrl);
+      return;
+    }
+
+    // 顶部到期提醒一键推迟
+    const snoozeBtn = e.target.closest('[data-detail-snooze]');
+    if (snoozeBtn) {
+      await window.clipline.snoozeReminder(taskID, Number(snoozeBtn.dataset.detailSnooze));
       return;
     }
     const toggleStepBtn = e.target.closest('[data-toggle-step]');
@@ -554,7 +716,20 @@
     } else if (action === 'minimize') {
       window.clipline.detailMinimize(taskID);
     } else if (action === 'close') {
+      await flushPendingEdits();
       window.clipline.detailClose(taskID);
+    } else if (action === 'open-sticker') {
+      await window.clipline.openStickyNote(taskID);
+    } else if (action === 'share-img') {
+      if (state.item && window.ClipLineExtras) {
+        const isLight = document.documentElement.dataset.theme === 'light';
+        const dataUrl = await window.ClipLineExtras.renderShareCardDataUrl(state.item, isLight, toFileUrl);
+        await window.clipline.copyImageDataUrl(dataUrl);
+      }
+    } else if (action === 'annotate-img') {
+      openImageAnnotator();
+    } else if (action === 'copy-md') {
+      await window.clipline.copyTaskMarkdown(taskID);
     } else if (action === 'copy-img') {
       await window.clipline.copyTaskImage(taskID);
     } else if (action === 'replace-img' || action === 'pick-img') {
@@ -574,6 +749,7 @@
         : new Date(Date.now() + 3600 * 1000);
       const minDate = new Date(Date.now() + 60 * 1000);
       state.reminderDraft.exactDateValue = toDateTimeLocalValue(defaultDate > minDate ? defaultDate : minDate);
+      state.reminderDraft.repeatRule = state.item?.reminderRepeat || 'none';
       state.popover = {
         type: 'reminder',
         anchorRect: actionBtn.getBoundingClientRect()
@@ -606,6 +782,20 @@
       return;
     }
 
+    const remSnooze = e.target.closest('[data-rem-snooze]');
+    if (remSnooze) {
+      await window.clipline.snoozeReminder(taskID, Number(remSnooze.dataset.remSnooze));
+      closePopover();
+      return;
+    }
+
+    const remRepeat = e.target.closest('[data-rem-repeat]');
+    if (remRepeat) {
+      state.reminderDraft.repeatRule = remRepeat.dataset.remRepeat;
+      renderPopover();
+      return;
+    }
+
     const remMode = e.target.closest('[data-rem-mode]');
     if (remMode) {
       state.reminderDraft.mode = remMode.dataset.remMode;
@@ -615,7 +805,11 @@
 
     const remPreset = e.target.closest('[data-rem-preset]');
     if (remPreset) {
-      await window.clipline.setReminderMinutes(taskID, Number(remPreset.dataset.remPreset));
+      await window.clipline.setReminderMinutes(
+        taskID,
+        Number(remPreset.dataset.remPreset),
+        state.reminderDraft.repeatRule || 'none'
+      );
       closePopover();
       return;
     }
@@ -632,7 +826,7 @@
       if (val > 0) {
         state.reminderDraft.customValue = String(val);
         state.reminderDraft.customUnit = unit;
-        await window.clipline.setReminderMinutes(taskID, val * unit);
+        await window.clipline.setReminderMinutes(taskID, val * unit, state.reminderDraft.repeatRule || 'none');
         closePopover();
       }
       return;
@@ -643,12 +837,156 @@
       if (raw) {
         const parsed = new Date(raw);
         if (!Number.isNaN(parsed.getTime())) {
-          await window.clipline.setReminderDate(taskID, parsed.toISOString());
+          await window.clipline.setReminderDate(
+            taskID,
+            parsed.toISOString(),
+            state.reminderDraft.repeatRule || 'none'
+          );
           closePopover();
         }
       }
     }
   });
+
+  // ==================== 内置截图极简标注器（红框 / 箭头 / 马赛克 + 撤销） ====================
+
+  /**
+   * 打开覆盖在详情窗上的截图 Canvas 标注浮层，保存后覆盖原便签图片
+   */
+  function openImageAnnotator() {
+    if (!state.item?.imagePath) return;
+    const imgSrc = toFileUrl(state.item.imagePath);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      let tool = 'rect';
+      const shapes = [];
+      let drawing = null;
+
+      popoverHostEl.innerHTML = `
+        <div class="annotator-backdrop">
+          <div class="annotator-modal">
+            <div class="annotator-toolbar">
+              <div class="segmented" style="width:186px">
+                <button class="active" data-ann-tool="rect">红框</button>
+                <button data-ann-tool="arrow">箭头</button>
+                <button data-ann-tool="mosaic">马赛克</button>
+              </div>
+              <button class="small-btn" id="annUndoBtn">撤销</button>
+              <div style="flex:1"></div>
+              <button class="small-btn" id="annCancelBtn">取消</button>
+              <button class="small-btn primary" id="annSaveBtn">保存标注</button>
+            </div>
+            <div class="annotator-canvas-wrap">
+              <canvas id="annCanvas"></canvas>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const canvas = document.getElementById('annCanvas');
+      const ctx = canvas.getContext('2d');
+      canvas.width = img.naturalWidth || img.width;
+      canvas.height = img.naturalHeight || img.height;
+
+      const redraw = () => {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const all = drawing ? [...shapes, drawing] : shapes;
+        const sw = Math.max(3, Math.min(canvas.width, canvas.height) * 0.006);
+        for (const s of all) {
+          const x = Math.min(s.x1, s.x2);
+          const y = Math.min(s.y1, s.y2);
+          const w = Math.abs(s.x2 - s.x1);
+          const h = Math.abs(s.y2 - s.y1);
+          if (s.tool === 'rect') {
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = sw;
+            ctx.strokeRect(x, y, w, h);
+          } else if (s.tool === 'arrow') {
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = sw;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(s.x1, s.y1);
+            ctx.lineTo(s.x2, s.y2);
+            const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1);
+            const hl = sw * 4.5;
+            ctx.moveTo(s.x2, s.y2);
+            ctx.lineTo(s.x2 - hl * Math.cos(ang - Math.PI / 6), s.y2 - hl * Math.sin(ang - Math.PI / 6));
+            ctx.moveTo(s.x2, s.y2);
+            ctx.lineTo(s.x2 - hl * Math.cos(ang + Math.PI / 6), s.y2 - hl * Math.sin(ang + Math.PI / 6));
+            ctx.stroke();
+          } else if (s.tool === 'mosaic' && w > 2 && h > 2) {
+            const block = Math.max(10, Math.round(Math.min(canvas.width, canvas.height) * 0.025));
+            const sx = Math.max(0, Math.floor(x));
+            const sy = Math.max(0, Math.floor(y));
+            const ex = Math.min(canvas.width, Math.ceil(x + w));
+            const ey = Math.min(canvas.height, Math.ceil(y + h));
+            const data = ctx.getImageData(sx, sy, Math.max(1, ex - sx), Math.max(1, ey - sy));
+            for (let by = 0; by < data.height; by += block) {
+              for (let bx = 0; bx < data.width; bx += block) {
+                const px = Math.min(data.width - 1, bx + Math.floor(block / 2));
+                const py = Math.min(data.height - 1, by + Math.floor(block / 2));
+                const idx = (py * data.width + px) * 4;
+                ctx.fillStyle = `rgb(${data.data[idx]},${data.data[idx + 1]},${data.data[idx + 2]})`;
+                ctx.fillRect(sx + bx, sy + by, Math.min(block, data.width - bx), Math.min(block, data.height - by));
+              }
+            }
+          }
+        }
+      };
+      redraw();
+
+      const toCanvasPoint = (ev) => {
+        const r = canvas.getBoundingClientRect();
+        return {
+          x: ((ev.clientX - r.left) / Math.max(1, r.width)) * canvas.width,
+          y: ((ev.clientY - r.top) / Math.max(1, r.height)) * canvas.height
+        };
+      };
+
+      canvas.addEventListener('pointerdown', (ev) => {
+        const pt = toCanvasPoint(ev);
+        drawing = { tool, x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y };
+        canvas.setPointerCapture(ev.pointerId);
+      });
+      canvas.addEventListener('pointermove', (ev) => {
+        if (!drawing) return;
+        const pt = toCanvasPoint(ev);
+        drawing.x2 = pt.x;
+        drawing.y2 = pt.y;
+        redraw();
+      });
+      canvas.addEventListener('pointerup', () => {
+        if (!drawing) return;
+        shapes.push(drawing);
+        drawing = null;
+        redraw();
+      });
+
+      popoverHostEl.querySelectorAll('[data-ann-tool]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          tool = btn.dataset.annTool;
+          popoverHostEl.querySelectorAll('[data-ann-tool]').forEach((b) => b.classList.toggle('active', b === btn));
+        });
+      });
+      document.getElementById('annUndoBtn')?.addEventListener('click', () => {
+        shapes.pop();
+        redraw();
+      });
+      document.getElementById('annCancelBtn')?.addEventListener('click', () => {
+        popoverHostEl.innerHTML = '';
+      });
+      document.getElementById('annSaveBtn')?.addEventListener('click', async () => {
+        const outUrl = canvas.toDataURL('image/png');
+        popoverHostEl.innerHTML = '';
+        await window.clipline.attachImageFromDataUrl(taskID, outUrl);
+        showToast('已保存标注图片');
+      });
+    };
+    img.src = imgSrc;
+  }
 
   // ==================== 拖入图片与快捷键（Ctrl+S / Ctrl+V / Esc） ====================
 
@@ -689,9 +1027,13 @@
 
   window.addEventListener('keydown', async (e) => {
     if (e.key === 'Escape') {
-      if (state.popover) {
+      if (state.editingStepId) {
+        state.editingStepId = null;
+        render();
+      } else if (state.popover) {
         closePopover();
       } else {
+        await flushPendingEdits();
         window.clipline.detailClose(taskID);
       }
       return;
@@ -730,6 +1072,7 @@
   // ==================== 状态同步与初始化 ====================
 
   function applySnapshot(snapshot) {
+    applyTheme(snapshot?.settings?.themeMode);
     const found = snapshot?.items?.find((it) => it.id === taskID) || null;
     state.item = found;
     if (found && !state.initialized) {
@@ -737,7 +1080,10 @@
       state.bodyDraft = found.body || '';
       state.initialized = true;
     }
-    render();
+    // 避免原地编辑子步骤时后台定时快照打断输入
+    if (!state.editingStepId) {
+      render();
+    }
   }
 
   window.clipline.onStateUpdate(({ snapshot }) => applySnapshot(snapshot));

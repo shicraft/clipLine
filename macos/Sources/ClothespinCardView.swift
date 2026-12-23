@@ -207,13 +207,14 @@ struct ClothespinCardView: View {
     // MARK: - 纯哑光深灰文字/图文/子清单卡
 
     private var matteTextCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let pal = store.palette
+        return VStack(alignment: .leading, spacing: 6) {
             if !item.title.isEmpty {
-                let titleColor = item.isCompleted ? Color(white: 0.48) : Color(red: 0.93, green: 0.94, blue: 0.96)
+                let titleColor = item.isCompleted ? pal.mutedText : pal.primaryText
                 Text(item.title)
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundColor(titleColor)
-                    .strikethrough(item.isCompleted, color: Color(white: 0.48))
+                    .strikethrough(item.isCompleted, color: pal.mutedText)
                     .lineSpacing(1.5)
                     .lineLimit(item.body.isEmpty && cardImage == nil && item.checklist.isEmpty ? 5 : 3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -232,11 +233,37 @@ struct ClothespinCardView: View {
             if !item.body.isEmpty {
                 Text(item.body)
                     .font(.system(size: 12.2, weight: .regular))
-                    .foregroundColor(item.isCompleted ? Color(white: 0.40) : Color(red: 0.68, green: 0.71, blue: 0.76))
-                    .strikethrough(item.isCompleted, color: Color(white: 0.40))
+                    .foregroundColor(item.isCompleted ? pal.mutedText : pal.secondaryText)
+                    .strikethrough(item.isCompleted, color: pal.mutedText)
                     .lineSpacing(2.5)
                     .lineLimit(cardImage == nil && item.checklist.isEmpty ? max(3, Int((store.cardHeight - 72) / 19)) : 2)
                     .padding(.trailing, item.title.isEmpty ? 26 : 0)
+            }
+
+            // 正文或子步骤中包含链接时，展示可点击直达胶囊
+            let cardLinks = LinkExtractor.extractURLs(from: [item.body] + item.checklist.map(\.text))
+            if !cardLinks.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(cardLinks.prefix(2), id: \.absoluteString) { url in
+                        Button {
+                            NSWorkspace.shared.open(url)
+                        } label: {
+                            HStack(spacing: 2.5) {
+                                Image(systemName: "link")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                Text(LinkExtractor.shortLabel(for: url))
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(.accentColor)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("打开链接：\(url.absoluteString)")
+                    }
+                }
             }
 
             // 卡片内紧凑子清单预览（完整展示全部子步骤，超出卡片剩余高度时可滚动，点击可直接勾选）
@@ -255,19 +282,19 @@ struct ClothespinCardView: View {
                                         .font(.system(size: 10))
                                         .foregroundColor(
                                             step.isDone
-                                                ? Color(red: 0.36, green: 0.85, blue: 0.54)
-                                                : (inProgress ? Color(red: 0.96, green: 0.72, blue: 0.28) : .white.opacity(0.42))
+                                                ? Color(red: 0.24, green: 0.76, blue: 0.44)
+                                                : (inProgress ? Color(red: 0.90, green: 0.58, blue: 0.14) : pal.mutedText)
                                         )
                                     Text(step.text)
                                         .font(.system(size: 11))
-                                        .foregroundColor(step.isDone ? .white.opacity(0.38) : .white.opacity(0.76))
+                                        .foregroundColor(step.isDone ? pal.mutedText : pal.primaryText.opacity(0.84))
                                         .strikethrough(step.isDone)
                                         .lineLimit(1)
                                     Spacer(minLength: 2)
                                     if inProgress {
                                         Text("\(step.progress)%")
                                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                            .foregroundColor(Color(red: 0.98, green: 0.76, blue: 0.34))
+                                            .foregroundColor(Color(red: 0.88, green: 0.56, blue: 0.12))
                                     }
                                 }
                             }
@@ -291,11 +318,11 @@ struct ClothespinCardView: View {
         .frame(width: store.cardWidth, height: store.cardHeight)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(Color(red: 0.135, green: 0.145, blue: 0.168))
+                .fill(pal.cardBg)
         )
         .overlay(cardBorder)
-        .shadow(color: .black.opacity(0.28), radius: 2, x: 0, y: 1)
-        .shadow(color: .black.opacity(isHovering ? 0.45 : 0.34), radius: isHovering ? 16 : 11, x: 0, y: isHovering ? 9 : 6)
+        .shadow(color: .black.opacity(pal.isLight ? 0.14 : 0.28), radius: 2, x: 0, y: 1)
+        .shadow(color: .black.opacity(isHovering ? (pal.isLight ? 0.24 : 0.45) : (pal.isLight ? 0.18 : 0.34)), radius: isHovering ? 16 : 11, x: 0, y: isHovering ? 9 : 6)
         .contentShape(Rectangle())
         .onTapGesture {
             store.onOpenNoteWindow?(item.id)
@@ -308,12 +335,13 @@ struct ClothespinCardView: View {
     }
 
     private var cardBorder: some View {
-        RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let pal = store.palette
+        return RoundedRectangle(cornerRadius: 13, style: .continuous)
             .stroke(
                 isDropTargeted || isDragging
                     ? Color.accentColor
-                    : (isDue ? Color(red: 0.92, green: 0.32, blue: 0.30) : Color.white.opacity(isHovering ? 0.18 : 0.07)),
-                lineWidth: isDropTargeted || isDragging || isDue ? 1.4 : 0.6
+                    : (isDue ? Color(red: 0.92, green: 0.32, blue: 0.30) : (isHovering ? pal.cardHoverBorder : pal.cardBorder)),
+                lineWidth: isDropTargeted || isDragging || isDue ? 1.4 : (pal.isLight ? 0.9 : 0.6)
             )
     }
 
@@ -321,18 +349,22 @@ struct ClothespinCardView: View {
 
     @ViewBuilder
     private var topRightActions: some View {
+        let pal = store.palette
         if item.isCompleted {
             HStack(spacing: 5) {
-                circleAction("arrow.uturn.backward", tint: .white.opacity(0.88), help: "恢复为待办") {
+                circleAction("doc.on.doc", tint: pal.isLight ? pal.primaryText : .white.opacity(0.85), help: "复制进度（Markdown）") {
+                    store.copyTaskMarkdown(id: item.id)
+                }
+                circleAction("arrow.uturn.backward", tint: pal.isLight ? pal.primaryText : .white.opacity(0.88), help: "恢复为待办") {
                     store.restoreTask(id: item.id)
                 }
-                circleAction("trash", tint: Color(red: 0.94, green: 0.42, blue: 0.40), help: "永久删除") {
+                circleAction("trash", tint: Color(red: 0.94, green: 0.42, blue: 0.40), help: "删除（5 秒内可撤销）") {
                     store.deleteTask(id: item.id)
                 }
             }
         } else if isHovering || isDue || showReminderPopover {
             HStack(spacing: 5) {
-                circleAction("bell", tint: item.reminderAt != nil ? (isDue ? .red : .yellow) : .white.opacity(0.82), help: "设置提醒") {
+                circleAction("bell", tint: item.reminderAt != nil ? (isDue ? .red : Color(red: 0.92, green: 0.64, blue: 0.12)) : (pal.isLight ? pal.primaryText : .white.opacity(0.82)), help: "设置提醒 / 推迟") {
                     NSApp.activate(ignoringOtherApps: true)
                     showReminderPopover.toggle()
                 }
@@ -340,7 +372,7 @@ struct ClothespinCardView: View {
                     reminderPopoverContent
                 }
 
-                circleAction("checkmark", tint: Color(red: 0.36, green: 0.85, blue: 0.54), help: "标记完成") {
+                circleAction("checkmark", tint: Color(red: 0.24, green: 0.76, blue: 0.44), help: "标记完成") {
                     store.completeTask(id: item.id)
                 }
             }
@@ -348,41 +380,43 @@ struct ClothespinCardView: View {
         } else {
             Image(systemName: "eye")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundColor(.white.opacity(0.28))
+                .foregroundColor(pal.isLight ? pal.mutedText.opacity(0.75) : .white.opacity(0.28))
                 .frame(width: 24, height: 24)
-                .background(Circle().fill(Color.black.opacity(0.28)))
+                .background(Circle().fill(pal.isLight ? Color.black.opacity(0.06) : Color.black.opacity(0.28)))
         }
     }
 
     private func circleAction(_ systemName: String, tint: Color, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let pal = store.palette
+        return Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundColor(tint)
                 .frame(width: 24, height: 24)
-                .background(Circle().fill(Color.black.opacity(0.55)))
-                .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 0.5))
+                .background(Circle().fill(pal.actionCircleBg))
+                .overlay(Circle().stroke(pal.actionCircleBorder, lineWidth: 0.5))
         }
         .buttonStyle(.plain)
         .help(help)
     }
 
     private var footerRow: some View {
-        HStack(alignment: .bottom, spacing: 4) {
+        let pal = store.palette
+        return HStack(alignment: .bottom, spacing: 4) {
             if let doneTime = item.completedTimeText {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("建 \(item.createdTimeText)")
                         .font(.system(size: 10, weight: .regular, design: .monospaced))
-                        .foregroundColor(Color(white: 0.48))
+                        .foregroundColor(pal.mutedText)
                     Text("完 \(doneTime)")
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundColor(Color(red: 0.42, green: 0.85, blue: 0.56).opacity(0.9))
+                        .foregroundColor(Color(red: 0.24, green: 0.72, blue: 0.42))
                 }
                 .help("创建：\(item.createdFullTimeText)\n完成：\(item.completedFullTimeText ?? doneTime)")
             } else {
                 Text(item.createdTimeText)
                     .font(.system(size: 10, weight: .regular, design: .monospaced))
-                    .foregroundColor(Color(white: 0.48))
+                    .foregroundColor(pal.mutedText)
                     .lineLimit(1)
                     .help("创建时间：\(item.createdFullTimeText)")
             }
@@ -393,11 +427,11 @@ struct ClothespinCardView: View {
                 let isAllDone = percent == 100
                 Text("☑ \(percent)%")
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .foregroundColor(isAllDone ? Color(red: 0.42, green: 0.88, blue: 0.56) : .white.opacity(0.75))
+                    .foregroundColor(isAllDone ? Color(red: 0.24, green: 0.72, blue: 0.42) : pal.primaryText.opacity(0.75))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
                     .background(
-                        Capsule().fill(isAllDone ? Color(red: 0.22, green: 0.72, blue: 0.44).opacity(0.20) : Color.white.opacity(0.08))
+                        Capsule().fill(isAllDone ? Color(red: 0.22, green: 0.72, blue: 0.44).opacity(0.18) : pal.subtleFill)
                     )
                     .help(item.checklistProgressText.map { "子步骤进度：\($0)" } ?? "")
             }
@@ -406,6 +440,16 @@ struct ClothespinCardView: View {
                 reminderBadge(remText)
             } else if isHovering && !item.isCompleted {
                 Menu {
+                    Button("撕下贴桌面（贴纸模式）") {
+                        store.onOpenStickyNote?(item.id)
+                    }
+                    Button("生成精美分享图") {
+                        store.copyShareImage(id: item.id)
+                    }
+                    Button("复制进度（Markdown）") {
+                        store.copyTaskMarkdown(id: item.id)
+                    }
+                    Divider()
                     Button("粘贴剪贴板图片") {
                         if let img = store.clipboardImage() {
                             store.attachImage(id: item.id, image: img)
@@ -431,38 +475,61 @@ struct ClothespinCardView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(.white.opacity(0.45))
+                        .foregroundColor(pal.mutedText)
                         .frame(width: 18, height: 16)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .frame(width: 18, height: 16)
-                .help("添加图片或删除")
+                .help("复制进度、添加图片或删除")
             }
         }
     }
 
     private func reminderBadge(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 9.5, weight: .medium))
-            .foregroundColor(isDue ? .white : Color(red: 0.98, green: 0.80, blue: 0.35))
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(
-                Capsule().fill(isDue ? Color(red: 0.88, green: 0.28, blue: 0.28) : Color.white.opacity(0.08))
-            )
-            .help(item.reminderExactTimeText.map { "提醒时间：\($0)" } ?? "")
+        let pal = store.palette
+        return HStack(spacing: 3) {
+            Text(text)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundColor(isDue ? .white : (pal.isLight ? Color(red: 0.72, green: 0.46, blue: 0.04) : Color(red: 0.98, green: 0.80, blue: 0.35)))
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(
+                    Capsule().fill(isDue ? Color(red: 0.88, green: 0.28, blue: 0.28) : (pal.isLight ? Color.orange.opacity(0.14) : Color.white.opacity(0.08)))
+                )
+                .help(item.reminderExactTimeText.map { "提醒时间：\($0)" } ?? "")
+
+            // 到期卡片直接提供一键推迟 10 分钟按钮，开会免打扰
+            if isDue && !item.isCompleted {
+                Button("+10分") {
+                    store.snoozeReminder(id: item.id, minutes: 10)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.orange.opacity(0.88)))
+                .help("推迟 10 分钟后再提醒")
+            }
+        }
     }
 
     private var reminderPopoverContent: some View {
         ReminderPickerView(
             existingDate: item.reminderAt,
-            onSelectMinutes: { mins in
-                store.setReminder(id: item.id, minutesFromNow: mins)
+            existingRepeat: item.reminderRepeat,
+            isDue: isDue,
+            onSelectMinutes: { mins, rep in
+                store.setReminder(id: item.id, minutesFromNow: mins, repeatRule: rep)
                 showReminderPopover = false
             },
-            onSelectDate: { date in
-                store.setReminder(id: item.id, exactDate: date)
+            onSelectDate: { date, rep in
+                store.setReminder(id: item.id, exactDate: date, repeatRule: rep)
+                showReminderPopover = false
+            },
+            onSnooze: { mins in
+                store.snoozeReminder(id: item.id, minutes: mins)
                 showReminderPopover = false
             },
             onClear: {
@@ -499,7 +566,7 @@ struct ClothespinCardView: View {
     }
 }
 
-/// 复用的提醒时间选择视图（支持「相对倒计时」与「指定具体日期时间点」双模式）
+/// 复用的提醒时间选择视图（支持「相对倒计时」「指定日期时间」「周期重复」与「到期一键推迟」）
 struct ReminderPickerView: View {
     enum Mode: String, CaseIterable, Identifiable {
         case countdown = "倒计时"
@@ -522,25 +589,36 @@ struct ReminderPickerView: View {
     }
 
     let existingDate: Date?
-    let onSelectMinutes: (Int) -> Void
-    let onSelectDate: (Date) -> Void
+    let existingRepeat: ReminderRepeat
+    let isDue: Bool
+    let onSelectMinutes: (Int, ReminderRepeat) -> Void
+    let onSelectDate: (Date, ReminderRepeat) -> Void
+    let onSnooze: (Int) -> Void
     let onClear: () -> Void
 
     @State private var mode: Mode = .countdown
+    @State private var repeatRule: ReminderRepeat
     @State private var customValue = "1"
     @State private var unit: Unit = .days
     @State private var targetDate: Date
 
     init(
         existingDate: Date?,
-        onSelectMinutes: @escaping (Int) -> Void,
-        onSelectDate: @escaping (Date) -> Void,
+        existingRepeat: ReminderRepeat = .none,
+        isDue: Bool = false,
+        onSelectMinutes: @escaping (Int, ReminderRepeat) -> Void,
+        onSelectDate: @escaping (Date, ReminderRepeat) -> Void,
+        onSnooze: @escaping (Int) -> Void = { _ in },
         onClear: @escaping () -> Void
     ) {
         self.existingDate = existingDate
+        self.existingRepeat = existingRepeat
+        self.isDue = isDue
         self.onSelectMinutes = onSelectMinutes
         self.onSelectDate = onSelectDate
+        self.onSnooze = onSnooze
         self.onClear = onClear
+        _repeatRule = State(initialValue: existingRepeat)
         let defaultDate = existingDate ?? Date().addingTimeInterval(3600)
         _targetDate = State(initialValue: max(defaultDate, Date().addingTimeInterval(60)))
     }
@@ -555,6 +633,37 @@ struct ReminderPickerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if isDue || existingDate != nil {
+                HStack(spacing: 6) {
+                    Text("推迟")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.secondary)
+                    Button("+10分") { onSnooze(10) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("+30分") { onSnooze(30) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("+1小时") { onSnooze(60) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Spacer()
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text("重复")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.secondary)
+                Picker("", selection: $repeatRule) {
+                    ForEach(ReminderRepeat.allCases) { r in
+                        Text(r.label).tag(r)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
             Picker("", selection: $mode) {
                 ForEach(Mode.allCases) { m in
                     Text(m.rawValue).tag(m)
@@ -567,7 +676,7 @@ struct ReminderPickerView: View {
                 HStack(spacing: 5) {
                     ForEach(presets, id: \.1) { label, mins in
                         Button(label) {
-                            onSelectMinutes(mins)
+                            onSelectMinutes(mins, repeatRule)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -589,7 +698,7 @@ struct ReminderPickerView: View {
 
                     Button("设定") {
                         if let val = Int(customValue.trimmingCharacters(in: .whitespaces)), val > 0 {
-                            onSelectMinutes(val * unit.multiplier)
+                            onSelectMinutes(val * unit.multiplier, repeatRule)
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -623,7 +732,7 @@ struct ReminderPickerView: View {
                         .controlSize(.small)
                     }
                     Button("设定此时间") {
-                        onSelectDate(targetDate)
+                        onSelectDate(targetDate, repeatRule)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -631,6 +740,6 @@ struct ReminderPickerView: View {
             }
         }
         .padding(14)
-        .frame(width: 292)
+        .frame(width: 304)
     }
 }

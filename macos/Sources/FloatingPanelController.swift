@@ -27,13 +27,18 @@ struct NoteDetailWindowView: View {
     @State private var draggingStepID: UUID? = nil
     @State private var stepDragOffsetY: CGFloat = 0
     @State private var stepDragAccumulatedShift: CGFloat = 0
+    @State private var editingStepID: UUID? = nil
+    @State private var editingStepText: String = ""
+    @State private var autoSavedHint: Bool = false
+    @State private var showImageAnnotator: Bool = false
 
     private var item: TaskItem? {
         store.item(for: taskID)
     }
 
     var body: some View {
-        Group {
+        let pal = store.palette
+        return Group {
             if let item {
                 VStack(alignment: .leading, spacing: 12) {
                     // 顶部栏：避开红黄绿按钮，展示优先级、时间、窗口置顶开关
@@ -50,42 +55,74 @@ struct NoteDetailWindowView: View {
                                 Text(item.priority.label)
                                     .font(.system(size: 11, weight: .semibold))
                             }
-                            .foregroundColor(.white.opacity(0.9))
+                            .foregroundColor(pal.primaryText)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4)
-                            .background(Capsule().fill(Color.white.opacity(0.08)))
+                            .background(Capsule().fill(pal.subtleFill))
                         }
                         .buttonStyle(.plain)
                         .help("点击切换优先级")
 
                         if let remText = item.reminderText(now: store.now) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "alarm.fill")
-                                    .font(.system(size: 9.5))
-                                Text(remText)
-                                    .font(.system(size: 10.5, weight: .semibold))
+                            HStack(spacing: 4) {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "alarm.fill")
+                                        .font(.system(size: 9.5))
+                                    Text(remText)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                }
+                                .foregroundColor(item.isReminderDue(now: store.now) ? .white : (pal.isLight ? Color(red: 0.72, green: 0.46, blue: 0.04) : Color(red: 1.0, green: 0.82, blue: 0.36)))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule().fill(item.isReminderDue(now: store.now) ? Color.red.opacity(0.85) : (pal.isLight ? Color.orange.opacity(0.16) : Color.yellow.opacity(0.15)))
+                                )
+                                .help(item.reminderExactTimeText.map { "提醒时间：\($0)" } ?? "")
+
+                                if item.isReminderDue(now: store.now) && !item.isCompleted {
+                                    Button("+10分") { store.snoozeReminder(id: item.id, minutes: 10) }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                        .background(Capsule().fill(Color.orange.opacity(0.88)))
+                                    Button("+1h") { store.snoozeReminder(id: item.id, minutes: 60) }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                        .background(Capsule().fill(Color.orange.opacity(0.74)))
+                                }
                             }
-                            .foregroundColor(item.isReminderDue(now: store.now) ? .white : Color(red: 1.0, green: 0.82, blue: 0.36))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule().fill(item.isReminderDue(now: store.now) ? Color.red.opacity(0.85) : Color.yellow.opacity(0.15))
-                            )
-                            .help(item.reminderExactTimeText.map { "提醒时间：\($0)" } ?? "")
                         }
 
                         Spacer()
 
                         VStack(alignment: .trailing, spacing: 1.5) {
-                            Text("创建于 \(item.createdFullTimeText)")
+                            Text(autoSavedHint ? "已自动保存 · \(item.createdFullTimeText)" : "创建于 \(item.createdFullTimeText)")
                                 .font(.system(size: 10, design: .monospaced))
-                                .foregroundColor(.white.opacity(0.45))
+                                .foregroundColor(autoSavedHint ? Color(red: 0.24, green: 0.74, blue: 0.44) : pal.mutedText)
                             if let doneFull = item.completedFullTimeText {
                                 Text("完成于 \(doneFull)")
                                     .font(.system(size: 10, design: .monospaced))
-                                    .foregroundColor(Color(red: 0.36, green: 0.85, blue: 0.54).opacity(0.92))
+                                    .foregroundColor(Color(red: 0.24, green: 0.74, blue: 0.44))
                             }
                         }
+
+                        // 撕下贴桌面（极简透明贴纸窗口）
+                        Button {
+                            store.onOpenStickyNote?(item.id)
+                        } label: {
+                            Image(systemName: "rectangle.on.rectangle")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(pal.primaryText.opacity(0.75))
+                                .frame(width: 24, height: 24)
+                                .background(Circle().fill(pal.subtleFill))
+                        }
+                        .buttonStyle(.plain)
+                        .help("撕下贴桌面（极简透明贴纸模式）")
 
                         // 独立窗口置顶 / 取消置顶开关
                         Button {
@@ -94,9 +131,9 @@ struct NoteDetailWindowView: View {
                         } label: {
                             Image(systemName: isFloating ? "pin.fill" : "pin.slash")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(isFloating ? Color(red: 0.96, green: 0.65, blue: 0.25) : .white.opacity(0.5))
+                                .foregroundColor(isFloating ? Color(red: 0.90, green: 0.56, blue: 0.16) : pal.mutedText)
                                 .frame(width: 24, height: 24)
-                                .background(Circle().fill(Color.white.opacity(isFloating ? 0.12 : 0.06)))
+                                .background(Circle().fill(pal.subtleFill))
                         }
                         .buttonStyle(.plain)
                         .help(isFloating ? "已置顶（点击取消置顶）" : "未置顶（点击保持置顶）")
@@ -104,20 +141,21 @@ struct NoteDetailWindowView: View {
                     .padding(.top, 2)
                     .layoutPriority(2)
 
-                    // 大号标题输入
+                    // 大号标题输入（实时自动保存）
                     TextField("无标题便签", text: $titleText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 20, weight: .bold, design: .rounded))
-                        .foregroundColor(.white)
+                        .foregroundColor(pal.primaryText)
                         .frame(minWidth: 0, maxWidth: .infinity)
                         .onChange(of: titleText) { _, newVal in
                             guard loaded else { return }
                             store.updateTask(id: item.id, title: newVal, body: bodyText)
+                            flashAutoSaved()
                         }
                         .layoutPriority(2)
 
                     Rectangle()
-                        .fill(Color.white.opacity(0.08))
+                        .fill(pal.divider)
                         .frame(height: 0.8)
                         .layoutPriority(2)
 
@@ -140,6 +178,9 @@ struct NoteDetailWindowView: View {
 
                             if isHoveringImage {
                                 HStack(spacing: 4) {
+                                    imageActionPill("pencil.tip.crop.circle", label: "标注") {
+                                        showImageAnnotator = true
+                                    }
                                     imageActionPill("doc.on.doc", label: "复制") {
                                         let pb = NSPasteboard.general
                                         pb.clearContents()
@@ -170,35 +211,65 @@ struct NoteDetailWindowView: View {
                         }
                     }
 
-                    // 正文编辑区
+                    // 正文编辑区（实时自动保存）
                     ZStack(alignment: .topLeading) {
                         if bodyText.isEmpty {
                             Text("写下具体事项、细节或把图片拖到这里...")
                                 .font(.system(size: 13.5))
-                                .foregroundColor(.white.opacity(0.28))
+                                .foregroundColor(pal.mutedText.opacity(0.75))
                                 .padding(.top, 2)
                                 .padding(.leading, 5)
                                 .allowsHitTesting(false)
                         }
                         TextEditor(text: $bodyText)
                             .font(.system(size: 13.5))
-                            .foregroundColor(.white.opacity(0.92))
+                            .foregroundColor(pal.primaryText.opacity(0.92))
                             .scrollContentBackground(.hidden)
                             .lineSpacing(3.5)
                             .onChange(of: bodyText) { _, newVal in
                                 guard loaded else { return }
                                 store.updateTask(id: item.id, title: titleText, body: newVal)
+                                flashAutoSaved()
                             }
                     }
                     .frame(minHeight: store.loadImage(for: item) == nil ? 52 : 44)
+
+                    // 正文或子步骤中包含链接时，在正文下方提供一键打开胶囊
+                    let detailLinks = LinkExtractor.extractURLs(from: [bodyText] + item.checklist.map(\.text))
+                    if !detailLinks.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(detailLinks, id: \.absoluteString) { url in
+                                    Button {
+                                        NSWorkspace.shared.open(url)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "link")
+                                                .font(.system(size: 10, weight: .semibold))
+                                            Text(LinkExtractor.shortLabel(for: url))
+                                                .font(.system(size: 11, weight: .medium))
+                                                .lineLimit(1)
+                                        }
+                                        .foregroundColor(.accentColor)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("浏览器打开：\(url.absoluteString)")
+                                }
+                            }
+                        }
+                        .layoutPriority(2)
+                    }
 
                     // 极简子步骤清单（Checklist）：弹性高度，优先于正文区展开但不挤压顶部栏与底部按钮栏
                     checklistSection(for: item)
                         .layoutPriority(1)
 
-                    // 底部极简工具栏
-                    HStack(spacing: 8) {
-                        toolbarButton(icon: "doc.on.clipboard", label: "粘贴图片") {
+                    // 底部极简工具栏（单行防折行：高频辅操作用紧凑图标胶囊，主操作固定单行不挤压）
+                    HStack(spacing: 6) {
+                        toolbarIconButton(icon: "doc.on.clipboard", help: "粘贴剪贴板图片") {
                             if let img = store.clipboardImage() {
                                 store.attachImage(id: item.id, image: img)
                             } else {
@@ -206,7 +277,7 @@ struct NoteDetailWindowView: View {
                             }
                         }
 
-                        toolbarButton(icon: "photo.badge.plus", label: "选图") {
+                        toolbarIconButton(icon: "photo.badge.plus", help: "选择本地图片") {
                             store.pickImageFromDisk { img in
                                 store.attachImage(id: item.id, image: img)
                             }
@@ -215,7 +286,7 @@ struct NoteDetailWindowView: View {
                         toolbarButton(
                             icon: "bell.fill",
                             label: "提醒",
-                            tint: item.reminderAt != nil ? Color(red: 1.0, green: 0.82, blue: 0.36) : .white.opacity(0.78)
+                            tint: item.reminderAt != nil ? Color(red: 0.90, green: 0.62, blue: 0.10) : pal.primaryText.opacity(0.78)
                         ) {
                             showReminderPopover.toggle()
                         }
@@ -223,14 +294,19 @@ struct NoteDetailWindowView: View {
                             reminderControls(for: item)
                         }
 
-                        Spacer()
+                        toolbarIconButton(icon: "doc.on.doc", help: "复制便签进度（Markdown）") {
+                            store.copyTaskMarkdown(id: item.id)
+                        }
 
-                        // 保存按钮：显式保存当前标题、正文及未回车的子步骤（支持多行批量写入）并收起窗口（支持 ⌘S）
+                        toolbarButton(icon: "photo.on.rectangle", label: "分享图") {
+                            store.copyShareImage(id: item.id)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        // 保存按钮：显式刷盘未提交子步骤并收起窗口（支持 ⌘S）
                         Button {
-                            if !store.addChecklistItems(taskID: item.id, rawText: newStepText).isEmpty {
-                                newStepText = ""
-                            }
-                            store.updateTask(id: item.id, title: titleText, body: bodyText)
+                            commitPendingEdits(for: item.id)
                             store.showToast("已保存便签")
                             onClose()
                         } label: {
@@ -239,13 +315,15 @@ struct NoteDetailWindowView: View {
                                     .font(.system(size: 11, weight: .semibold))
                                 Text("保存")
                                     .font(.system(size: 12, weight: .semibold))
+                                    .lineLimit(1)
                             }
                             .foregroundColor(.white)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 11)
                             .padding(.vertical, 6)
                             .background(
                                 Capsule().fill(Color.accentColor.opacity(0.88))
                             )
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut("s", modifiers: .command)
@@ -261,13 +339,15 @@ struct NoteDetailWindowView: View {
                                         .font(.system(size: 11, weight: .bold))
                                     Text("完成任务")
                                         .font(.system(size: 12, weight: .semibold))
+                                        .lineLimit(1)
                                 }
                                 .foregroundColor(.white)
-                                .padding(.horizontal, 14)
+                                .padding(.horizontal, 13)
                                 .padding(.vertical, 6)
                                 .background(
                                     Capsule().fill(Color(red: 0.22, green: 0.72, blue: 0.44))
                                 )
+                                .fixedSize(horizontal: true, vertical: false)
                             }
                             .buttonStyle(.plain)
                         } else {
@@ -276,10 +356,12 @@ struct NoteDetailWindowView: View {
                             } label: {
                                 Text("恢复为待办")
                                     .font(.system(size: 12, weight: .semibold))
+                                    .lineLimit(1)
                                     .foregroundColor(.white)
-                                    .padding(.horizontal, 14)
+                                    .padding(.horizontal, 13)
                                     .padding(.vertical, 6)
                                     .background(Capsule().fill(Color.accentColor))
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                             .buttonStyle(.plain)
                         }
@@ -290,11 +372,11 @@ struct NoteDetailWindowView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 10)
                 .padding(.bottom, 16)
-                .frame(minWidth: 380, maxWidth: .infinity, minHeight: 340, maxHeight: .infinity, alignment: .top)
+                .frame(minWidth: 420, maxWidth: .infinity, minHeight: 340, maxHeight: .infinity, alignment: .top)
                 .background(
                     ZStack {
-                        VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
-                        Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.84)
+                        VisualEffectBlur(material: pal.isLight ? .popover : .hudWindow, blendingMode: .behindWindow)
+                        pal.detailBg
                     }
                 )
                 .overlay(
@@ -307,8 +389,25 @@ struct NoteDetailWindowView: View {
                     bodyText = item.body
                     loaded = true
                 }
+                .onDisappear {
+                    // 关窗自动兜底保存未回车的子步骤与修改中的条目
+                    commitPendingEdits(for: item.id)
+                }
                 .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
                     handleDrop(providers: providers, taskID: item.id)
+                }
+                .sheet(isPresented: $showImageAnnotator) {
+                    if let img = store.loadImage(for: item) {
+                        ImageAnnotatorSheet(
+                            sourceImage: img,
+                            onCancel: { showImageAnnotator = false },
+                            onSave: { annotated in
+                                store.attachImage(id: item.id, image: annotated)
+                                showImageAnnotator = false
+                                store.showToast("已保存标注图片")
+                            }
+                        )
+                    }
                 }
             } else {
                 Text("便签已删除")
@@ -318,26 +417,49 @@ struct NoteDetailWindowView: View {
         }
     }
 
+    private func commitPendingEdits(for taskID: UUID) {
+        if let stepID = editingStepID {
+            store.updateChecklistItemText(taskID: taskID, stepID: stepID, text: editingStepText)
+            editingStepID = nil
+        }
+        if !store.addChecklistItems(taskID: taskID, rawText: newStepText).isEmpty {
+            newStepText = ""
+        }
+        store.updateTask(id: taskID, title: titleText, body: bodyText)
+    }
+
+    private func flashAutoSaved() {
+        autoSavedHint = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            autoSavedHint = false
+        }
+    }
+
     private func checklistSection(for item: TaskItem) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let pal = store.palette
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("子步骤清单")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.5))
+                    .foregroundColor(pal.mutedText)
                 if let progress = item.checklistProgressText {
                     let isAllDone = item.checklistProgressPercent == 100
                     Text(progress)
                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundColor(isAllDone ? Color(red: 0.42, green: 0.88, blue: 0.56) : .white.opacity(0.72))
+                        .foregroundColor(isAllDone ? Color(red: 0.24, green: 0.74, blue: 0.44) : pal.primaryText.opacity(0.76))
                 }
                 Spacer()
+                Text("双击改字 · 拖动排序")
+                    .font(.system(size: 9.5))
+                    .foregroundColor(pal.mutedText.opacity(0.75))
             }
             .layoutPriority(2)
 
             if let ratio = item.checklistProgressRatio {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.08))
+                        Capsule().fill(pal.subtleFill)
                         Capsule()
                             .fill(ratio >= 1 ? Color(red: 0.34, green: 0.85, blue: 0.52) : Color.accentColor)
                             .frame(width: max(0, geo.size.width * ratio))
@@ -361,11 +483,12 @@ struct NoteDetailWindowView: View {
                         ForEach(item.checklist) { step in
                             let inProgress = step.progress > 0 && step.progress < 100
                             let isDraggingStep = draggingStepID == step.id
+                            let isEditingThisStep = editingStepID == step.id
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 7) {
                                     Image(systemName: "line.3.horizontal")
                                         .font(.system(size: 9.5, weight: .medium))
-                                        .foregroundColor(.white.opacity(isDraggingStep ? 0.72 : 0.28))
+                                        .foregroundColor(pal.mutedText.opacity(isDraggingStep ? 0.9 : 0.55))
                                         .frame(width: 12)
                                         .help("上下拖动调整子步骤顺序")
 
@@ -376,17 +499,41 @@ struct NoteDetailWindowView: View {
                                             .font(.system(size: 13))
                                             .foregroundColor(
                                                 step.isDone
-                                                    ? Color(red: 0.34, green: 0.85, blue: 0.52)
-                                                    : (inProgress ? Color(red: 0.96, green: 0.72, blue: 0.28) : .white.opacity(0.45))
+                                                    ? Color(red: 0.24, green: 0.76, blue: 0.44)
+                                                    : (inProgress ? Color(red: 0.90, green: 0.58, blue: 0.14) : pal.mutedText)
                                             )
                                     }
                                     .buttonStyle(.plain)
 
-                                    Text(step.text)
-                                        .font(.system(size: 12.5))
-                                        .foregroundColor(step.isDone ? .white.opacity(0.4) : .white.opacity(0.9))
-                                        .strikethrough(step.isDone)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if isEditingThisStep {
+                                        TextField("", text: $editingStepText)
+                                            .textFieldStyle(.plain)
+                                            .font(.system(size: 12.5))
+                                            .foregroundColor(pal.primaryText)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(RoundedRectangle(cornerRadius: 5).fill(pal.subtleFill))
+                                            .onSubmit {
+                                                store.updateChecklistItemText(taskID: item.id, stepID: step.id, text: editingStepText)
+                                                editingStepID = nil
+                                                flashAutoSaved()
+                                            }
+                                            .onExitCommand {
+                                                editingStepID = nil
+                                            }
+                                    } else {
+                                        Text(step.text)
+                                            .font(.system(size: 12.5))
+                                            .foregroundColor(step.isDone ? pal.mutedText : pal.primaryText.opacity(0.92))
+                                            .strikethrough(step.isDone)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                            .onTapGesture(count: 2) {
+                                                editingStepID = step.id
+                                                editingStepText = step.text
+                                            }
+                                            .help("双击可就地修改文字")
+                                    }
 
                                     // 单个子步骤百分比选择（0%~100%）
                                     Menu {
@@ -406,16 +553,16 @@ struct NoteDetailWindowView: View {
                                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                             .foregroundColor(
                                                 step.isDone
-                                                    ? Color(red: 0.42, green: 0.88, blue: 0.56)
-                                                    : (inProgress ? Color(red: 0.98, green: 0.76, blue: 0.34) : .white.opacity(0.48))
+                                                    ? Color(red: 0.24, green: 0.74, blue: 0.44)
+                                                    : (inProgress ? Color(red: 0.88, green: 0.56, blue: 0.12) : pal.mutedText)
                                             )
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background(
                                                 Capsule().fill(
                                                     step.isDone
-                                                        ? Color(red: 0.22, green: 0.72, blue: 0.44).opacity(0.20)
-                                                        : (inProgress ? Color(red: 0.96, green: 0.72, blue: 0.28).opacity(0.18) : Color.white.opacity(0.06))
+                                                        ? Color(red: 0.22, green: 0.72, blue: 0.44).opacity(0.18)
+                                                        : (inProgress ? Color(red: 0.96, green: 0.72, blue: 0.28).opacity(0.18) : pal.subtleFill)
                                                 )
                                             )
                                     }
@@ -429,7 +576,7 @@ struct NoteDetailWindowView: View {
                                     } label: {
                                         Image(systemName: "xmark")
                                             .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundColor(.white.opacity(0.35))
+                                            .foregroundColor(pal.mutedText)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -437,7 +584,7 @@ struct NoteDetailWindowView: View {
                                 if inProgress {
                                     GeometryReader { geo in
                                         ZStack(alignment: .leading) {
-                                            Capsule().fill(Color.white.opacity(0.07))
+                                            Capsule().fill(pal.subtleFill)
                                             Capsule()
                                                 .fill(Color(red: 0.96, green: 0.72, blue: 0.28))
                                                 .frame(width: max(0, geo.size.width * Double(step.progress) / 100.0))
@@ -452,13 +599,13 @@ struct NoteDetailWindowView: View {
                             .padding(.vertical, 1)
                             .background(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(isDraggingStep ? Color.white.opacity(0.10) : .clear)
+                                    .fill(isDraggingStep ? pal.subtleFill : .clear)
                             )
-                            .shadow(color: .black.opacity(isDraggingStep ? 0.32 : 0), radius: 5, y: 2)
+                            .shadow(color: .black.opacity(isDraggingStep ? 0.28 : 0), radius: 5, y: 2)
                             .zIndex(isDraggingStep ? 10 : 0)
                             .offset(y: isDraggingStep ? stepDragOffsetY : 0)
                             .contentShape(Rectangle())
-                            .gesture(stepReorderGesture(taskID: item.id, step: step))
+                            .gesture(isEditingThisStep ? nil : stepReorderGesture(taskID: item.id, step: step))
                         }
                     }
                 }
@@ -470,12 +617,12 @@ struct NoteDetailWindowView: View {
             HStack(alignment: .top, spacing: 6) {
                 Image(systemName: "plus.circle")
                     .font(.system(size: 12))
-                    .foregroundColor(.white.opacity(0.4))
+                    .foregroundColor(pal.mutedText)
                     .padding(.top, 2)
                 TextField("添加子步骤（支持多行粘贴），回车确认...", text: $newStepText, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
-                    .foregroundColor(.white)
+                    .foregroundColor(pal.primaryText)
                     .lineLimit(1...4)
                     .onKeyPress(keys: [.return], phases: .down) { press in
                         if press.modifiers.contains(.shift) {
@@ -487,16 +634,17 @@ struct NoteDetailWindowView: View {
                     .onSubmit {
                         if !store.addChecklistItems(taskID: item.id, rawText: newStepText).isEmpty {
                             newStepText = ""
+                            flashAutoSaved()
                         }
                     }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.06)))
+            .background(RoundedRectangle(cornerRadius: 7).fill(pal.subtleFill))
             .layoutPriority(2)
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: 10).fill(pal.isLight ? Color.black.opacity(0.035) : Color.white.opacity(0.04)))
     }
 
     private func stepSlotHeight(_ step: ChecklistItem) -> CGFloat {
@@ -569,18 +717,35 @@ struct NoteDetailWindowView: View {
         .buttonStyle(.plain)
     }
 
-    private func toolbarButton(icon: String, label: String, tint: Color = .white.opacity(0.78), action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func toolbarIconButton(icon: String, help: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
+        let pal = store.palette
+        return Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundColor(tint ?? pal.primaryText.opacity(0.82))
+                .frame(width: 28, height: 26)
+                .background(Capsule().fill(pal.subtleFill))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(help)
+    }
+
+    private func toolbarButton(icon: String, label: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
+        let pal = store.palette
+        return Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 11))
                 Text(label)
                     .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
             }
-            .foregroundColor(tint)
-            .padding(.horizontal, 10)
+            .foregroundColor(tint ?? pal.primaryText.opacity(0.80))
+            .padding(.horizontal, 9)
             .padding(.vertical, 5.5)
-            .background(Capsule().fill(Color.white.opacity(0.08)))
+            .background(Capsule().fill(pal.subtleFill))
+            .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.plain)
     }
@@ -588,12 +753,18 @@ struct NoteDetailWindowView: View {
     private func reminderControls(for item: TaskItem) -> some View {
         ReminderPickerView(
             existingDate: item.reminderAt,
-            onSelectMinutes: { mins in
-                store.setReminder(id: item.id, minutesFromNow: mins)
+            existingRepeat: item.reminderRepeat,
+            isDue: item.isReminderDue(now: store.now),
+            onSelectMinutes: { mins, rep in
+                store.setReminder(id: item.id, minutesFromNow: mins, repeatRule: rep)
                 showReminderPopover = false
             },
-            onSelectDate: { date in
-                store.setReminder(id: item.id, exactDate: date)
+            onSelectDate: { date, rep in
+                store.setReminder(id: item.id, exactDate: date, repeatRule: rep)
+                showReminderPopover = false
+            },
+            onSnooze: { mins in
+                store.snoozeReminder(id: item.id, minutes: mins)
                 showReminderPopover = false
             },
             onClear: {
@@ -640,6 +811,7 @@ final class FloatingPanelController {
     private var hintDragStartMouse: NSPoint?
     private var hintDragStartOrigin: NSPoint?
     private var noteWindows: [UUID: KeyablePanel] = [:]
+    private var stickyWindows: [UUID: KeyablePanel] = [:]
 
     private var isVisible = false
     private var globalMouseMonitor: Any?
@@ -703,12 +875,24 @@ final class FloatingPanelController {
             self?.showPanel(activate: false)
         }
 
+        store.onThemeChanged = { [weak self] _ in
+            self?.applyThemeAppearance()
+        }
+
+        store.onHotKeyChanged = { [weak self] preset in
+            self?.registerGlobalHotKey(preset: preset)
+        }
+
         store.onReminderTriggered = { [weak self] _ in
             self?.showPanel(activate: false)
         }
 
         store.onOpenNoteWindow = { [weak self] taskID in
             self?.openNoteWindow(taskID: taskID)
+        }
+
+        store.onOpenStickyNote = { [weak self] taskID in
+            self?.openStickyNote(taskID: taskID)
         }
 
         screenObserver = NotificationCenter.default.addObserver(
@@ -725,7 +909,8 @@ final class FloatingPanelController {
 
         setupMouseMonitors()
         setupLocalKeyMonitor()
-        registerGlobalHotKey()
+        registerGlobalHotKey(preset: store.hotKeyPreset)
+        applyThemeAppearance()
 
         showPanel(activate: false)
         syncHintPanelVisibility()
@@ -1083,37 +1268,61 @@ final class FloatingPanelController {
         }
     }
 
-    // MARK: - 全局快捷键 ⌃⌥N
+    // MARK: - 全局快捷键注册与热切换
 
-    private func registerGlobalHotKey() {
-        var eventType = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
+    private func applyThemeAppearance() {
+        let isLight = store.themeMode.resolvedIsLight()
+        let appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
+        for win in noteWindows.values {
+            win.appearance = appearance
+        }
+    }
 
-        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-        let callback: EventHandlerUPP = { _, _, userData in
-            guard let userData else { return noErr }
-            let controller = Unmanaged<FloatingPanelController>.fromOpaque(userData).takeUnretainedValue()
-            Task { @MainActor in
-                controller.togglePanelFromHotKey()
-            }
-            return noErr
+    private func registerGlobalHotKey(preset: HotKeyPreset) {
+        if let existing = hotKeyRef {
+            UnregisterEventHotKey(existing)
+            hotKeyRef = nil
         }
 
-        InstallEventHandler(
-            GetApplicationEventTarget(),
-            callback,
-            1,
-            &eventType,
-            selfPtr,
-            &hotKeyHandlerRef
-        )
+        if hotKeyHandlerRef == nil {
+            var eventType = EventTypeSpec(
+                eventClass: OSType(kEventClassKeyboard),
+                eventKind: UInt32(kEventHotKeyPressed)
+            )
+            let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+            let callback: EventHandlerUPP = { _, _, userData in
+                guard let userData else { return noErr }
+                let controller = Unmanaged<FloatingPanelController>.fromOpaque(userData).takeUnretainedValue()
+                Task { @MainActor in
+                    controller.togglePanelFromHotKey()
+                }
+                return noErr
+            }
+            InstallEventHandler(
+                GetApplicationEventTarget(),
+                callback,
+                1,
+                &eventType,
+                selfPtr,
+                &hotKeyHandlerRef
+            )
+        }
 
+        let spec: (UInt32, UInt32)? = {
+            switch preset {
+            case .ctrlOptN: return (UInt32(kVK_ANSI_N), UInt32(controlKey | optionKey))
+            case .ctrlOptC: return (UInt32(kVK_ANSI_C), UInt32(controlKey | optionKey))
+            case .optSpace: return (UInt32(kVK_Space), UInt32(optionKey))
+            case .cmdShiftN: return (UInt32(kVK_ANSI_N), UInt32(cmdKey | shiftKey))
+            case .disabled: return nil
+            }
+        }()
+
+        guard let (keyCode, modifiers) = spec else { return }
         let hotKeyID = EventHotKeyID(signature: OSType(0x434C504C), id: 1)
         RegisterEventHotKey(
-            UInt32(kVK_ANSI_N),
-            UInt32(controlKey | optionKey),
+            keyCode,
+            modifiers,
             hotKeyID,
             GetApplicationEventTarget(),
             0,
@@ -1138,7 +1347,7 @@ final class FloatingPanelController {
         let clampedHeight = min(desiredHeight, floor(targetVisible.height * 0.82))
         let initialSize = hasImage
             ? NSSize(width: 560, height: clampedHeight)
-            : NSSize(width: 470, height: clampedHeight)
+            : NSSize(width: 490, height: clampedHeight)
 
         let win = KeyablePanel(
             contentRect: NSRect(origin: .zero, size: initialSize),
@@ -1151,8 +1360,8 @@ final class FloatingPanelController {
         win.isMovableByWindowBackground = true
         win.isOpaque = false
         win.backgroundColor = .clear
-        win.appearance = NSAppearance(named: .darkAqua)
-        win.minSize = NSSize(width: 380, height: 340)
+        win.appearance = NSAppearance(named: store.themeMode.resolvedIsLight() ? .aqua : .darkAqua)
+        win.minSize = NSSize(width: 420, height: 340)
         win.level = .floating
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         win.isReleasedWhenClosed = false
@@ -1176,5 +1385,80 @@ final class FloatingPanelController {
 
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// 打开或聚焦「撕下贴桌面」独立透明贴纸窗口（参考 Snipaste 贴图，紧邻当前详情窗或屏幕舒适区，确保永不超出屏幕边界）
+    private func openStickyNote(taskID: UUID) {
+        if let existing = stickyWindows[taskID] {
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        guard let item = store.item(for: taskID) else { return }
+
+        let view = StickyNoteWindowView(
+            store: store,
+            taskID: taskID,
+            onOpenDetail: { [weak self] in
+                self?.openNoteWindow(taskID: taskID)
+            },
+            onClose: { [weak self] in
+                self?.stickyWindows[taskID]?.orderOut(nil)
+                self?.stickyWindows.removeValue(forKey: taskID)
+            }
+        )
+        let host = NSHostingView(rootView: view)
+        let fit = host.fittingSize
+        // 依据实际子步骤与图片高度先确定最终窗口尺寸，再计算屏幕坐标，彻底避免 setContentSize 导致右侧裁切
+        let estStepH = CGFloat(item.checklist.count) * 24 + (item.checklist.isEmpty ? 0 : 12)
+        let estImgH: CGFloat = item.imageFileName != nil ? 200 : 0
+        let estBodyH: CGFloat = item.body.isEmpty ? 0 : min(120, CGFloat(max(1, item.body.count / 18)) * 18 + 10)
+        let finalW: CGFloat = 300
+        let finalH: CGFloat = min(480, max(168, max(fit.height, 92 + estBodyH + estImgH + estStepH)))
+
+        let anchorDetail = noteWindows[taskID]
+        let screen = anchorDetail?.screen ?? targetScreen()
+        let v = screen.visibleFrame
+        let margin: CGFloat = 18
+        let stagger = CGFloat(stickyWindows.count % 5) * 24
+
+        var originX: CGFloat
+        var originY: CGFloat
+        if let detailWin = anchorDetail, detailWin.isVisible {
+            let df = detailWin.frame
+            // 优先紧贴详情窗右侧顶对齐；若右侧空间不足则放左侧
+            if df.maxX + 16 + finalW <= v.maxX - margin {
+                originX = df.maxX + 16
+            } else if df.minX - 16 - finalW >= v.minX + margin {
+                originX = df.minX - 16 - finalW
+            } else {
+                originX = v.maxX - finalW - margin - stagger
+            }
+            originY = df.maxY - finalH
+        } else {
+            originX = v.maxX - finalW - 28 - stagger
+            originY = v.maxY - finalH - 60 - stagger
+        }
+
+        // 严格钳制在当前屏幕可视区域内，保证四个边都完整可见
+        originX = min(max(originX, v.minX + margin), v.maxX - finalW - margin)
+        originY = min(max(originY, v.minY + margin), v.maxY - finalH - margin)
+
+        let win = KeyablePanel(
+            contentRect: NSRect(x: originX, y: originY, width: finalW, height: finalH),
+            styleMask: [.nonactivatingPanel, .borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.level = .floating
+        win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        win.isOpaque = false
+        win.backgroundColor = .clear
+        win.hasShadow = false
+        win.isMovableByWindowBackground = true
+        win.hidesOnDeactivate = false
+        win.contentView = host
+        stickyWindows[taskID] = win
+        win.orderFrontRegardless()
+        store.showToast("已撕下贴到桌面（可拖动与调透明度）")
     }
 }

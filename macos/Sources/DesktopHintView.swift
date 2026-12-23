@@ -30,17 +30,17 @@ struct DesktopHintView: View {
 
     var body: some View {
         let count = store.allActiveCount
+        let isLight = store.palette.isLight
 
         ZStack(alignment: .topTrailing) {
             ZStack(alignment: .top) {
-                // 圆润可爱的深灰便签团子身体
+                // 圆润可爱的便签团子身体（适配深色毛玻璃 / 浅色便利贴双主题）
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [
-                                Color(red: 0.17, green: 0.19, blue: 0.23),
-                                Color(red: 0.12, green: 0.13, blue: 0.16)
-                            ],
+                            colors: isLight
+                                ? [Color(red: 1.0, green: 0.985, blue: 0.93), Color(red: 0.965, green: 0.925, blue: 0.82)]
+                                : [Color(red: 0.17, green: 0.19, blue: 0.23), Color(red: 0.12, green: 0.13, blue: 0.16)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -51,33 +51,35 @@ struct DesktopHintView: View {
                             .stroke(
                                 hasDueReminder
                                     ? Color(red: 0.94, green: 0.34, blue: 0.32)
-                                    : Color.white.opacity(isHovering ? 0.32 : 0.14),
+                                    : (isLight
+                                        ? Color(red: 0.68, green: 0.56, blue: 0.36).opacity(isHovering ? 0.65 : 0.38)
+                                        : Color.white.opacity(isHovering ? 0.32 : 0.14)),
                                 lineWidth: hasDueReminder ? 1.5 : 0.9
                             )
                     )
-                    .shadow(color: .black.opacity(0.36), radius: isHovering ? 10 : 7, x: 0, y: 4)
+                    .shadow(color: .black.opacity(isLight ? 0.20 : 0.36), radius: isHovering ? 10 : 7, x: 0, y: 4)
                     .overlay {
                         // 可爱眨眼小表情 + 粉嫩腮红 + 微笑嘴巴
                         VStack(spacing: 3) {
                             HStack(spacing: 11) {
-                                eyeView
-                                eyeView
+                                eyeView(isLight: isLight)
+                                eyeView(isLight: isLight)
                             }
                             .padding(.top, 7)
 
                             HStack(spacing: 14) {
                                 Capsule()
-                                    .fill(Color(red: 0.98, green: 0.56, blue: 0.62).opacity(0.55))
+                                    .fill(Color(red: 0.98, green: 0.52, blue: 0.58).opacity(isLight ? 0.68 : 0.55))
                                     .frame(width: 6, height: 3)
                                 Capsule()
-                                    .fill(Color(red: 0.98, green: 0.56, blue: 0.62).opacity(0.55))
+                                    .fill(Color(red: 0.98, green: 0.52, blue: 0.58).opacity(isLight ? 0.68 : 0.55))
                                     .frame(width: 6, height: 3)
                             }
                             .overlay {
                                 // 迷你微笑弧线
                                 Circle()
                                     .trim(from: 0.08, to: 0.42)
-                                    .stroke(Color.white.opacity(0.72), style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+                                    .stroke((isLight ? Color(red: 0.22, green: 0.20, blue: 0.18) : Color.white).opacity(0.76), style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
                                     .frame(width: 8, height: 8)
                                     .offset(y: -1.5)
                             }
@@ -172,11 +174,22 @@ struct DesktopHintView: View {
     }
 
     @ViewBuilder
-    private var eyeView: some View {
+    private func eyeView(isLight: Bool) -> some View {
+        let fg = isLight ? Color(red: 0.20, green: 0.19, blue: 0.18) : Color.white
         if isBlinking {
             Capsule()
-                .fill(Color.white.opacity(0.9))
+                .fill(fg.opacity(0.9))
                 .frame(width: 5.5, height: 1.5)
+        } else if isLight {
+            ZStack(alignment: .topLeading) {
+                Circle()
+                    .fill(fg)
+                    .frame(width: 5.5, height: 5.5)
+                Circle()
+                    .fill(Color.white.opacity(0.92))
+                    .frame(width: 2.0, height: 2.0)
+                    .offset(x: 1.2, y: 1.1)
+            }
         } else {
             ZStack(alignment: .topLeading) {
                 Circle()

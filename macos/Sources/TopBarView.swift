@@ -10,13 +10,17 @@ struct TopBarView: View {
 
     @State private var showComposerPopover = false
     @State private var showDisplayPopover = false
-    @State private var quickTemplate: TaskTemplate = .requirement
+    @State private var selectedTemplateID: String = "requirement"
+    @State private var showTemplateEditor = false
+    @State private var editingTemplateName = ""
+    @State private var editingTemplateStepsText = ""
     @State private var quickTitle = ""
     @State private var quickBody = ""
     @State private var quickImage: NSImage? = nil
     @State private var quickPriority: TaskPriority = .normal
     @State private var quickReminderMinutes: Int? = nil
     @State private var quickReminderDate: Date? = nil
+    @State private var quickReminderRepeat: ReminderRepeat = .none
     @State private var showQuickReminderEditor = false
     @State private var quickReminderMode: ReminderPickerView.Mode = .countdown
     @State private var quickCustomValue = "1"
@@ -88,16 +92,30 @@ struct TopBarView: View {
         .background(Color.black.opacity(0.001))
         .overlay(alignment: .bottom) {
             if let toast = store.toastMessage {
-                Text(toast)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color(red: 0.12, green: 0.13, blue: 0.15).opacity(0.92)))
-                    .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.3), radius: 6, y: 3)
-                    .padding(.bottom, 18)
-                    .transition(.opacity)
+                let pal = store.palette
+                HStack(spacing: 8) {
+                    Text(toast)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(pal.isLight ? pal.primaryText : .white)
+                    if store.canUndoDelete {
+                        Button("撤销") {
+                            store.undoDelete()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.accentColor))
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(pal.isLight ? Color(red: 1.0, green: 0.985, blue: 0.94).opacity(0.96) : Color(red: 0.12, green: 0.13, blue: 0.15).opacity(0.92)))
+                .overlay(Capsule().stroke(pal.cardBorder, lineWidth: 0.7))
+                .shadow(color: .black.opacity(pal.isLight ? 0.18 : 0.3), radius: 6, y: 3)
+                .padding(.bottom, 18)
+                .transition(.opacity)
             }
         }
         .overlay(
@@ -137,12 +155,13 @@ struct TopBarView: View {
     // MARK: - 左侧竖排舒适菜单栏（与卡片同色系哑光深灰，大字号大点击区）
 
     private var leftVerticalMenu: some View {
-        VStack(spacing: 3) {
+        let pal = store.palette
+        return VStack(spacing: 3) {
             menuRow(
                 icon: "plus",
                 title: "新建",
                 active: showComposerPopover,
-                tint: .white
+                tint: pal.primaryText
             ) {
                 openComposer()
             }
@@ -154,7 +173,7 @@ struct TopBarView: View {
                 icon: store.isPinned ? "pin.fill" : "pin",
                 title: store.isPinned ? "已钉住" : "自动藏",
                 active: store.isPinned,
-                tint: Color(red: 0.96, green: 0.65, blue: 0.25)
+                tint: Color(red: 0.88, green: 0.54, blue: 0.14)
             ) {
                 store.isPinned.toggle()
                 store.showToast(store.isPinned ? "已钉住：常驻屏幕\(store.dockEdge.shortLabel)" : "已取消钉住：移开自动隐藏")
@@ -164,28 +183,52 @@ struct TopBarView: View {
                 icon: store.showingHistory ? "tray" : "clock.arrow.circlepath",
                 title: store.showingHistory ? "待办" : (store.allCompletedCount == 0 ? "历史" : "历史 \(store.allCompletedCount)"),
                 active: store.showingHistory,
-                tint: Color(red: 0.40, green: 0.82, blue: 0.94)
+                tint: Color(red: 0.18, green: 0.62, blue: 0.82)
             ) {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     store.showingHistory.toggle()
                 }
             }
 
-            if store.showingHistory && store.allCompletedCount > 0 {
-                menuRow(
-                    icon: "trash",
-                    title: "清空",
-                    active: false,
-                    tint: Color(red: 0.94, green: 0.42, blue: 0.40)
-                ) {
-                    store.clearCompleted()
+            if store.showingHistory {
+                HStack(spacing: 3) {
+                    Button {
+                        store.copyWeeklyReportMarkdown()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "doc.on.clipboard")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("周报")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundColor(Color(red: 0.20, green: 0.68, blue: 0.44))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(pal.menuItemBg))
+                    }
+                    .buttonStyle(.plain)
+                    .help("一键复制本周已完成与进行中周报（Markdown）")
+
+                    if store.allCompletedCount > 0 {
+                        Button {
+                            store.clearCompleted()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(Color(red: 0.90, green: 0.36, blue: 0.34))
+                                .frame(width: 24)
+                                .frame(maxHeight: .infinity)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(pal.menuItemBg))
+                        }
+                        .buttonStyle(.plain)
+                        .help("清空已完成历史")
+                    }
                 }
             } else if store.isSearching {
                 HStack(spacing: 4) {
                     TextField("搜索...", text: $store.searchQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
-                        .foregroundColor(.white)
+                        .foregroundColor(pal.primaryText)
                         .focused($isSearchFocused)
                     Button {
                         withAnimation(.easeOut(duration: 0.16)) {
@@ -194,19 +237,19 @@ struct TopBarView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.5))
+                            .foregroundColor(pal.mutedText)
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.10)))
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.subtleFill))
             } else {
                 menuRow(
                     icon: "magnifyingglass",
                     title: "搜索",
                     active: false,
-                    tint: .white
+                    tint: pal.primaryText
                 ) {
                     withAnimation(.easeOut(duration: 0.16)) {
                         store.isSearching = true
@@ -218,7 +261,7 @@ struct TopBarView: View {
                 icon: store.isWrapMode ? "square.grid.2x2" : "rectangle.split.3x1",
                 title: store.isWrapMode ? "换行" : "单行",
                 active: store.isWrapMode,
-                tint: Color(red: 0.68, green: 0.62, blue: 0.98)
+                tint: Color(red: 0.52, green: 0.44, blue: 0.92)
             ) {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     store.isWrapMode.toggle()
@@ -232,14 +275,14 @@ struct TopBarView: View {
         .frame(width: store.isSearching ? 124 : 96, height: store.cardHeight)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(Color(red: 0.135, green: 0.145, blue: 0.168).opacity(0.96))
+                .fill(pal.menuBg)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .stroke(Color.white.opacity(0.08), lineWidth: 0.6)
+                .stroke(pal.cardBorder, lineWidth: pal.isLight ? 0.9 : 0.6)
         )
-        .shadow(color: .black.opacity(0.28), radius: 2, x: 0, y: 1)
-        .shadow(color: .black.opacity(0.34), radius: 11, x: 0, y: 6)
+        .shadow(color: .black.opacity(pal.isLight ? 0.14 : 0.28), radius: 2, x: 0, y: 1)
+        .shadow(color: .black.opacity(pal.isLight ? 0.18 : 0.34), radius: 11, x: 0, y: 6)
         .animation(.easeOut(duration: 0.18), value: store.isSearching)
     }
 
@@ -250,7 +293,8 @@ struct TopBarView: View {
         tint: Color,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let pal = store.palette
+        return Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.system(size: 11.5, weight: .semibold))
@@ -260,13 +304,13 @@ struct TopBarView: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .foregroundColor(active ? tint : .white.opacity(0.86))
+            .foregroundColor(active ? tint : pal.primaryText.opacity(0.86))
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(active ? tint.opacity(0.18) : Color.white.opacity(0.05))
+                    .fill(active ? tint.opacity(0.18) : pal.menuItemBg)
             )
         }
         .buttonStyle(.plain)
@@ -405,10 +449,11 @@ struct TopBarView: View {
 
     /// 左侧/右侧停靠时的紧凑双列顶部菜单栏
     private var compactGridMenu: some View {
+        let pal = store.palette
         let menuCols = [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)]
         return VStack(spacing: 4) {
             LazyVGrid(columns: menuCols, spacing: 4) {
-                menuRow(icon: "plus", title: "新建", active: showComposerPopover, tint: .white) {
+                menuRow(icon: "plus", title: "新建", active: showComposerPopover, tint: pal.primaryText) {
                     openComposer()
                 }
                 .frame(height: 25)
@@ -420,7 +465,7 @@ struct TopBarView: View {
                     icon: store.isPinned ? "pin.fill" : "pin",
                     title: store.isPinned ? "已钉住" : "自动藏",
                     active: store.isPinned,
-                    tint: Color(red: 0.96, green: 0.65, blue: 0.25)
+                    tint: Color(red: 0.88, green: 0.54, blue: 0.14)
                 ) {
                     store.isPinned.toggle()
                     store.showToast(store.isPinned ? "已钉住：常驻屏幕\(store.dockEdge.shortLabel)" : "已取消钉住：移开自动隐藏")
@@ -431,7 +476,7 @@ struct TopBarView: View {
                     icon: store.showingHistory ? "tray" : "clock.arrow.circlepath",
                     title: store.showingHistory ? "待办" : (store.allCompletedCount == 0 ? "历史" : "历史 \(store.allCompletedCount)"),
                     active: store.showingHistory,
-                    tint: Color(red: 0.40, green: 0.82, blue: 0.94)
+                    tint: Color(red: 0.18, green: 0.62, blue: 0.82)
                 ) {
                     withAnimation(.easeInOut(duration: 0.18)) {
                         store.showingHistory.toggle()
@@ -439,13 +484,13 @@ struct TopBarView: View {
                 }
                 .frame(height: 25)
 
-                if store.showingHistory && store.allCompletedCount > 0 {
-                    menuRow(icon: "trash", title: "清空", active: false, tint: Color(red: 0.94, green: 0.42, blue: 0.40)) {
-                        store.clearCompleted()
+                if store.showingHistory {
+                    menuRow(icon: "doc.on.clipboard", title: "周报", active: false, tint: Color(red: 0.20, green: 0.68, blue: 0.44)) {
+                        store.copyWeeklyReportMarkdown()
                     }
                     .frame(height: 25)
                 } else {
-                    menuRow(icon: "magnifyingglass", title: store.isSearching ? "收搜" : "搜索", active: store.isSearching, tint: .white) {
+                    menuRow(icon: "magnifyingglass", title: store.isSearching ? "收搜" : "搜索", active: store.isSearching, tint: pal.primaryText) {
                         withAnimation(.easeOut(duration: 0.16)) {
                             store.isSearching.toggle()
                         }
@@ -457,7 +502,7 @@ struct TopBarView: View {
                     icon: store.isWrapMode ? "square.grid.2x2" : "rectangle.split.3x1",
                     title: store.isWrapMode ? "多列" : "单列",
                     active: store.isWrapMode,
-                    tint: Color(red: 0.68, green: 0.62, blue: 0.98)
+                    tint: Color(red: 0.52, green: 0.44, blue: 0.92)
                 ) {
                     withAnimation(.easeInOut(duration: 0.18)) {
                         store.isWrapMode.toggle()
@@ -475,7 +520,7 @@ struct TopBarView: View {
                     TextField("搜索便签...", text: $store.searchQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
-                        .foregroundColor(.white)
+                        .foregroundColor(pal.primaryText)
                         .focused($isSearchFocused)
                     Button {
                         withAnimation(.easeOut(duration: 0.16)) {
@@ -484,38 +529,39 @@ struct TopBarView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.5))
+                            .foregroundColor(pal.mutedText)
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.10)))
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(pal.subtleFill))
             }
         }
         .padding(6)
         .frame(width: store.cardWidth)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(Color(red: 0.135, green: 0.145, blue: 0.168).opacity(0.96))
+                .fill(pal.menuBg)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .stroke(Color.white.opacity(0.08), lineWidth: 0.6)
+                .stroke(pal.cardBorder, lineWidth: pal.isLight ? 0.9 : 0.6)
         )
-        .shadow(color: .black.opacity(0.28), radius: 2, x: 0, y: 1)
-        .shadow(color: .black.opacity(0.34), radius: 11, x: 0, y: 6)
+        .shadow(color: .black.opacity(pal.isLight ? 0.14 : 0.28), radius: 2, x: 0, y: 1)
+        .shadow(color: .black.opacity(pal.isLight ? 0.18 : 0.34), radius: 11, x: 0, y: 6)
     }
 
     // MARK: - 边缘居中极细缩放条（适配四边停靠方向）
 
     private func horizontalResizeBar(invertDelta: Bool) -> some View {
-        HStack {
+        let pal = store.palette
+        return HStack {
             Spacer()
             Capsule()
-                .fill(Color.white.opacity(isHoveringResize || store.isResizingBar ? 0.65 : 0.22))
+                .fill(isHoveringResize || store.isResizingBar ? pal.resizePillActive : pal.resizePill)
                 .frame(width: isHoveringResize || store.isResizingBar ? 58 : 40, height: 4)
-                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
                 .animation(.easeOut(duration: 0.15), value: isHoveringResize)
             Spacer()
         }
@@ -553,12 +599,13 @@ struct TopBarView: View {
     }
 
     private func verticalResizeBar(invertDelta: Bool) -> some View {
-        VStack {
+        let pal = store.palette
+        return VStack {
             Spacer()
             Capsule()
-                .fill(Color.white.opacity(isHoveringResize || store.isResizingBar ? 0.65 : 0.22))
+                .fill(isHoveringResize || store.isResizingBar ? pal.resizePillActive : pal.resizePill)
                 .frame(width: 4, height: isHoveringResize || store.isResizingBar ? 58 : 40)
-                .shadow(color: .black.opacity(0.45), radius: 2, x: 1)
+                .shadow(color: .black.opacity(0.35), radius: 2, x: 1)
                 .animation(.easeOut(duration: 0.15), value: isHoveringResize)
             Spacer()
         }
@@ -593,14 +640,15 @@ struct TopBarView: View {
     }
 
     private func emptyCard(title: String, subtitle: String) -> some View {
-        ZStack(alignment: .top) {
+        let pal = store.palette
+        return ZStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title)
                     .font(.system(size: 13.5, weight: .medium))
-                    .foregroundColor(.white.opacity(0.78))
+                    .foregroundColor(pal.primaryText.opacity(0.84))
                 Text(subtitle)
                     .font(.system(size: 12))
-                    .foregroundColor(.white.opacity(0.42))
+                    .foregroundColor(pal.mutedText)
                     .lineSpacing(3)
                 Spacer()
             }
@@ -608,39 +656,126 @@ struct TopBarView: View {
             .frame(width: store.cardWidth, height: store.cardHeight, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(Color(red: 0.135, green: 0.145, blue: 0.168).opacity(0.92))
+                    .fill(pal.cardBg.opacity(0.94))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 0.6)
+                    .stroke(pal.cardBorder, lineWidth: pal.isLight ? 0.9 : 0.6)
             )
-            .shadow(color: .black.opacity(0.32), radius: 10, x: 0, y: 6)
+            .shadow(color: .black.opacity(pal.isLight ? 0.16 : 0.32), radius: 10, x: 0, y: 6)
             .padding(.top, 10)
 
             ClothespinView(priority: .normal) {}
         }
     }
 
-    // MARK: - 独立新建便签浮层
+    // MARK: - 独立新建便签浮层（支持自定义默认模板 + 周期提醒）
+
+    private var activeTemplate: CustomTemplate {
+        store.templates.first(where: { $0.id == selectedTemplateID })
+            ?? store.templates.first
+            ?? CustomTemplate.defaults[0]
+    }
 
     private var composerPopover: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Picker("", selection: $quickTemplate) {
-                    ForEach(TaskTemplate.allCases) { tpl in
-                        Text(tpl.rawValue).tag(tpl)
+        let currentTpl = activeTemplate
+        return VStack(alignment: .leading, spacing: 10) {
+            // 可自定义模板切换栏（默认「需求 / 事项」，支持行内编辑默认子步骤与新建自定义模板）
+            HStack(spacing: 6) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(store.templates) { tpl in
+                            let selected = tpl.id == currentTpl.id
+                            Button(tpl.name) {
+                                selectedTemplateID = tpl.id
+                                if showTemplateEditor {
+                                    editingTemplateName = tpl.name
+                                    editingTemplateStepsText = tpl.steps.joined(separator: "\n")
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                            .foregroundColor(selected ? .white : .primary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                Capsule().fill(selected ? Color.accentColor : Color.primary.opacity(0.08))
+                            )
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 116)
 
-                Text(quickTemplate == .requirement ? "设计评审 · 开发 · 代码评审" : "无默认子步骤")
+                Button {
+                    showTemplateEditor.toggle()
+                    if showTemplateEditor {
+                        editingTemplateName = currentTpl.name
+                        editingTemplateStepsText = currentTpl.steps.joined(separator: "\n")
+                    }
+                } label: {
+                    Image(systemName: showTemplateEditor ? "checkmark.circle.fill" : "slider.horizontal.3")
+                        .font(.system(size: 11.5))
+                }
+                .buttonStyle(.borderless)
+                .help("自定义模板默认子步骤 / 新增模板")
+            }
+
+            if showTemplateEditor {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        TextField("模板名称", text: $editingTemplateName)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5))
+                        Button("保存") {
+                            let steps = TaskStore.parseChecklistLines(editingTemplateStepsText)
+                            store.saveTemplate(id: currentTpl.id, name: editingTemplateName, steps: steps)
+                            showTemplateEditor = false
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                        Button("+ 新增") {
+                            let name = editingTemplateName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let finalName = name.isEmpty || name == currentTpl.name ? "模板\(store.templates.count + 1)" : name
+                            let steps = TaskStore.parseChecklistLines(editingTemplateStepsText)
+                            if let added = store.addTemplate(name: finalName, steps: steps) {
+                                selectedTemplateID = added.id
+                            }
+                            showTemplateEditor = false
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        if store.templates.count > 1 {
+                            Button("删", role: .destructive) {
+                                store.deleteTemplate(id: currentTpl.id)
+                                selectedTemplateID = store.templates.first?.id ?? "requirement"
+                                showTemplateEditor = false
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                    TextEditor(text: $editingTemplateStepsText)
+                        .font(.system(size: 11.5))
+                        .frame(height: 54)
+                        .scrollContentBackground(.hidden)
+                        .padding(4)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
+                        .overlay(alignment: .topLeading) {
+                            if editingTemplateStepsText.isEmpty {
+                                Text("默认子步骤（每行一条，留空则无默认步骤）")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.secondary)
+                                    .padding(8)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+            } else {
+                Text(currentTpl.steps.isEmpty ? "无默认子步骤" : currentTpl.steps.joined(separator: " · "))
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
-
-                Spacer(minLength: 0)
             }
 
             TextField("便签标题（可选）", text: $quickTitle)
@@ -674,6 +809,23 @@ struct TopBarView: View {
                 .scrollContentBackground(.hidden)
                 .padding(6)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
+
+            // 自然语言时间识别提示（输入如「明天下午3点 评审」「30分钟后 提测」自动挂上提醒）
+            if quickReminderMinutes == nil && quickReminderDate == nil,
+               let autoRem = NaturalReminderParser.parse("\(quickTitle) \(quickBody)") {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10))
+                        .foregroundColor(.accentColor)
+                    Text("自动识别提醒：\(autoRem.displayText)（\(autoRem.matchedText)）")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.accentColor)
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.11)))
+            }
 
             HStack(spacing: 6) {
                 Button {
@@ -732,6 +884,18 @@ struct TopBarView: View {
 
             if showQuickReminderEditor {
                 VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text("重复")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(.secondary)
+                        Picker("", selection: $quickReminderRepeat) {
+                            ForEach(ReminderRepeat.allCases) { r in
+                                Text(r.label).tag(r)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
                     Picker("", selection: $quickReminderMode) {
                         ForEach(ReminderPickerView.Mode.allCases) { m in
                             Text(m.rawValue).tag(m)
@@ -973,23 +1137,35 @@ struct TopBarView: View {
 
     private func submitQuickTask() {
         guard canSubmitQuick else { return }
+        // 未手动指定提醒时间时，尝试应用自然语言自动识别的提醒时间
+        let resolvedDate: Date?
+        if quickReminderDate != nil {
+            resolvedDate = quickReminderDate
+        } else if quickReminderMinutes == nil,
+                  let autoRem = NaturalReminderParser.parse("\(quickTitle) \(quickBody)") {
+            resolvedDate = autoRem.date
+        } else {
+            resolvedDate = nil
+        }
         store.addTask(
             title: quickTitle,
             body: quickBody,
             image: quickImage,
             priority: quickPriority,
-            checklist: quickTemplate.defaultChecklist,
-            reminderMinutes: quickReminderMinutes,
-            reminderDate: quickReminderDate
+            checklist: activeTemplate.checklistItems,
+            reminderMinutes: resolvedDate == nil ? quickReminderMinutes : nil,
+            reminderDate: resolvedDate,
+            reminderRepeat: quickReminderRepeat
         )
-        quickTemplate = .requirement
         quickTitle = ""
         quickBody = ""
         quickImage = nil
         quickPriority = .normal
         quickReminderMinutes = nil
         quickReminderDate = nil
+        quickReminderRepeat = .none
         showQuickReminderEditor = false
+        showTemplateEditor = false
         showComposerPopover = false
     }
 

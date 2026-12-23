@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ClipLine 桌面贴纸</title>
+    <link rel="stylesheet" href="./shared.css" />
+    <style>
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+      }
+      .sticker-stage {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        padding: 14px 8px 8px 8px;
+        display: flex;
+        flex-direction: column;
+      }
+      .sticker-card {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        border-radius: 14px;
+        padding: 16px 14px 12px 14px;
+        background: rgba(34, 37, 43, var(--sticker-opacity, 0.96));
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        overflow: hidden;
+      }
+      :root[data-theme='light'] .sticker-card {
+        background: rgba(255, 251, 238, var(--sticker-opacity, 0.96));
+        border-color: rgba(173, 143, 92, 0.4);
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.2);
+      }
+      .sticker-head {
+        display: flex;
+        align-items: flex-start;
+        gap: 6px;
+        cursor: grab;
+      }
+      .sticker-title {
+        flex: 1;
+        font-size: 14px;
+        font-weight: 700;
+        color: #f2f4f8;
+        line-height: 1.35;
+        word-break: break-word;
+      }
+      :root[data-theme='light'] .sticker-title {
+        color: #20232a;
+      }
+      .sticker-ctrls {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        opacity: 0;
+        transition: opacity 0.15s ease;
+      }
+      .sticker-stage:hover .sticker-ctrls {
+        opacity: 1;
+      }
+      .sticker-btn {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.1);
+        color: rgba(255, 255, 255, 0.84);
+        font-size: 11px;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+      }
+      :root[data-theme='light'] .sticker-btn {
+        background: rgba(0, 0, 0, 0.08);
+        color: #252830;
+      }
+      .sticker-btn.close {
+        color: #f87171;
+      }
+      .sticker-img {
+        width: 100%;
+        max-height: 150px;
+        object-fit: contain;
+        border-radius: 8px;
+        background: rgba(0, 0, 0, 0.18);
+      }
+      .sticker-body {
+        font-size: 12.5px;
+        line-height: 1.5;
+        color: rgba(215, 220, 228, 0.88);
+        white-space: pre-wrap;
+        word-break: break-word;
+        overflow-y: auto;
+      }
+      :root[data-theme='light'] .sticker-body {
+        color: #484c56;
+      }
+      .sticker-steps {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        overflow-y: auto;
+        min-height: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stickerStage" class="sticker-stage"></div>
+    <script src="./tauri-bridge.js"></script>
+    <script src="./extras.js"></script>
+    <script src="./sticker.js"></script>
+  </body>
+</html>

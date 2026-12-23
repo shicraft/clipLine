@@ -14,6 +14,7 @@ mkdir -p "$MACOS_DIR" "$RES_DIR"
 SWIFT_FILES=(
   "$ROOT_DIR/Sources/TaskModels.swift"
   "$ROOT_DIR/Sources/TaskStore.swift"
+  "$ROOT_DIR/Sources/ClipLineExtras.swift"
   "$ROOT_DIR/Sources/ClothespinCardView.swift"
   "$ROOT_DIR/Sources/DesktopHintView.swift"
   "$ROOT_DIR/Sources/TopBarView.swift"

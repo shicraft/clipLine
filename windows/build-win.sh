@@ -21,7 +21,7 @@ if [[ -z "$VERSION" ]]; then
 fi
 
 echo "==> [1/4] 校验前端 JS 语法..."
-for js in tauri-bridge.js bar.js detail.js hint.js; do
+for js in tauri-bridge.js extras.js bar.js detail.js hint.js sticker.js; do
   node --check "$ROOT_DIR/src/renderer/$js"
 done
 

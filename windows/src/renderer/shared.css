@@ -1388,24 +1388,35 @@ body.detail-body {
   color: rgba(255, 255, 255, 0.36);
 }
 
-/* 详情窗底部工具栏 */
+/* 详情窗底部工具栏（固定单行防挤压折行） */
 .detail-footer {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
+  flex-wrap: nowrap;
 }
 
 .toolbar-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  padding: 5.5px 10px;
+  padding: 5.5px 9px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
   font-size: 11.5px;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.8);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.toolbar-pill.icon-pill {
+  width: 28px;
+  height: 27px;
+  padding: 0;
+  font-size: 12.5px;
 }
 
 .toolbar-pill:hover {
@@ -1441,4 +1452,414 @@ body.detail-body {
   justify-content: center;
   color: rgba(255, 255, 255, 0.5);
   font-size: 14px;
+}
+
+/* ==================== 撤销删除轻提示、周报拆分行、推迟胶囊与自定义模板 ==================== */
+
+.toast.interactive {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.toast-undo-btn {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #3b82f6;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.toast-undo-btn:hover {
+  background: #2563eb;
+}
+
+.menu-split-row {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  flex: 1;
+  min-height: 0;
+}
+
+.menu-row.active-green {
+  color: rgb(52, 188, 114);
+}
+
+.menu-row.icon-only {
+  flex: 0 0 24px;
+  justify-content: center;
+  padding: 0;
+}
+
+.reminder-badge-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.snooze-pill {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.92);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.snooze-pill:hover {
+  background: rgb(217, 119, 6);
+}
+
+.repeat-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.repeat-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.56);
+  flex-shrink: 0;
+}
+
+.template-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+
+.template-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.template-pill.active {
+  background: #3b82f6;
+  color: #fff;
+  font-weight: 600;
+}
+
+.template-editor-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.template-steps-textarea {
+  width: 100%;
+  min-height: 54px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.22);
+  color: #fff;
+  font-size: 11.5px;
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+}
+
+.step-inline-edit {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(59, 130, 246, 0.7);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.step-del-btn {
+  color: rgba(255, 255, 255, 0.38);
+  display: inline-flex;
+}
+
+.auto-saved-badge {
+  font-style: normal;
+  color: rgb(62, 198, 122);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.auto-saved-badge.visible {
+  opacity: 1;
+}
+
+/* ==================== 浅色便利贴主题（[data-theme="light"]） ==================== */
+
+:root[data-theme='light'] .left-menu,
+:root[data-theme='light'] .card-matte {
+  background: linear-gradient(160deg, #fffdf5, #fbf4e1);
+  border-color: rgba(173, 143, 92, 0.34);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1), 0 8px 20px rgba(0, 0, 0, 0.14);
+}
+
+:root[data-theme='light'] .card-wrap:hover .card-matte {
+  border-color: rgba(158, 122, 68, 0.56);
+}
+
+:root[data-theme='light'] .menu-row {
+  color: rgba(34, 36, 42, 0.88);
+  background: rgba(0, 0, 0, 0.045);
+}
+
+:root[data-theme='light'] .menu-row:hover {
+  background: rgba(0, 0, 0, 0.09);
+}
+
+:root[data-theme='light'] .menu-search-box {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+:root[data-theme='light'] .menu-search-box input,
+:root[data-theme='light'] .card-title,
+:root[data-theme='light'] .empty-card-title,
+:root[data-theme='light'] .card-check-text {
+  color: #20232a;
+}
+
+:root[data-theme='light'] .card-body-text,
+:root[data-theme='light'] .empty-card-sub {
+  color: #555964;
+}
+
+:root[data-theme='light'] .time-text,
+:root[data-theme='light'] .card-check-text.done,
+:root[data-theme='light'] .more-btn {
+  color: #7c7d82;
+}
+
+:root[data-theme='light'] .progress-pill {
+  background: rgba(0, 0, 0, 0.065);
+  color: #3a3d46;
+}
+
+:root[data-theme='light'] .card-eye-idle {
+  background: rgba(0, 0, 0, 0.06);
+  color: rgba(34, 36, 42, 0.42);
+}
+
+:root[data-theme='light'] .circle-btn {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(0, 0, 0, 0.12);
+  color: #252830;
+}
+
+:root[data-theme='light'] .resize-pill {
+  background: rgba(0, 0, 0, 0.28);
+}
+
+:root[data-theme='light'] .resize-bar:hover .resize-pill {
+  background: rgba(0, 0, 0, 0.56);
+}
+
+:root[data-theme='light'] .toast {
+  background: rgba(255, 252, 242, 0.96);
+  color: #20232a;
+  border-color: rgba(173, 143, 92, 0.36);
+}
+
+:root[data-theme='light'] .popover-panel {
+  background: #fffcf3;
+  color: #20232a;
+  border-color: rgba(173, 143, 92, 0.34);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.18);
+}
+
+:root[data-theme='light'] .composer-title,
+:root[data-theme='light'] .composer-body,
+:root[data-theme='light'] .dark-input,
+:root[data-theme='light'] .dark-select,
+:root[data-theme='light'] .template-steps-textarea,
+:root[data-theme='light'] .step-inline-edit {
+  color: #20232a;
+  background: rgba(0, 0, 0, 0.045);
+  border-color: rgba(0, 0, 0, 0.12);
+}
+
+:root[data-theme='light'] .small-btn,
+:root[data-theme='light'] .template-pill,
+:root[data-theme='light'] .context-menu-item,
+:root[data-theme='light'] .segmented button {
+  color: #262932;
+  background: rgba(0, 0, 0, 0.055);
+}
+
+:root[data-theme='light'] .small-btn.primary,
+:root[data-theme='light'] .template-pill.active,
+:root[data-theme='light'] .segmented button.active {
+  background: #3b82f6;
+  color: #fff;
+}
+
+:root[data-theme='light'] .repeat-label,
+:root[data-theme='light'] .composer-template-hint {
+  color: #666a75;
+}
+
+:root[data-theme='light'] .detail-body,
+:root[data-theme='light'] .detail-root {
+  background: #faf6eb;
+  color: #20232a;
+}
+
+:root[data-theme='light'] .detail-title-input,
+:root[data-theme='light'] .detail-body-input,
+:root[data-theme='light'] .checklist-step-text,
+:root[data-theme='light'] .checklist-add-box textarea {
+  color: #20232a;
+}
+
+:root[data-theme='light'] .detail-divider {
+  background: rgba(0, 0, 0, 0.1);
+}
+
+:root[data-theme='light'] .detail-timestamps,
+:root[data-theme='light'] .checklist-head,
+:root[data-theme='light'] .step-grip,
+:root[data-theme='light'] .step-del-btn {
+  color: #6e727c;
+}
+
+:root[data-theme='light'] .pill-btn,
+:root[data-theme='light'] .win-ctrl-btn,
+:root[data-theme='light'] .toolbar-pill,
+:root[data-theme='light'] .checklist-panel,
+:root[data-theme='light'] .checklist-add-box,
+:root[data-theme='light'] .step-pct-btn {
+  background: rgba(0, 0, 0, 0.05);
+  color: #2c303a;
+}
+
+:root[data-theme='light'] .toolbar-pill.accent {
+  background: #3b82f6;
+  color: #fff;
+}
+
+:root[data-theme='light'] .toolbar-pill.success {
+  background: rgb(42, 168, 98);
+  color: #fff;
+}
+
+/* ==================== 外链直达胶囊、自然语言提醒提示与截图红框/马赛克标注器 ==================== */
+
+.link-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.link-pill:hover {
+  background: rgba(59, 130, 246, 0.28);
+}
+
+:root[data-theme='light'] .link-pill {
+  color: #2563eb;
+  background: rgba(37, 99, 235, 0.11);
+}
+
+.natural-rem-chip {
+  padding: 4px 8px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  background: rgba(59, 130, 246, 0.14);
+  color: #60a5fa;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+:root[data-theme='light'] .natural-rem-chip {
+  color: #2563eb;
+  background: rgba(37, 99, 235, 0.1);
+}
+
+.annotator-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+
+.annotator-modal {
+  width: 100%;
+  height: 100%;
+  max-width: 520px;
+  max-height: 400px;
+  background: #1d2028;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+:root[data-theme='light'] .annotator-modal {
+  background: #fffcf3;
+  border-color: rgba(173, 143, 92, 0.4);
+}
+
+.annotator-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.annotator-canvas-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.35);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.annotator-canvas-wrap canvas {
+  max-width: 100%;
+  max-height: 100%;
+  cursor: crosshair;
 }

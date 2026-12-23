@@ -179,6 +179,27 @@
       .badge.due {
         background: rgb(235, 77, 72);
       }
+      /* 浅色便利贴模式下的可爱奶油暖色团子 */
+      body.theme-light .bean-body {
+        background: linear-gradient(145deg, #fffbf0, #f5e9cc);
+        border: 1px solid rgba(173, 143, 92, 0.42);
+        box-shadow: 0 5px 14px rgba(0, 0, 0, 0.22);
+      }
+      body.theme-light .eye {
+        background: rgb(42, 40, 36);
+      }
+      body.theme-light .eye::after {
+        background: rgba(255, 255, 255, 0.94);
+        right: auto;
+        left: 1px;
+        top: 1px;
+      }
+      body.theme-light .smile {
+        border-bottom-color: rgba(42, 40, 36, 0.78);
+      }
+      body.theme-light .badge {
+        border-color: #fffbf0;
+      }
     </style>
   </head>
   <body>

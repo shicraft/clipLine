@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Datelike, Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,66 @@ pub const TOP_HOVER_MODES: &[(&str, &str)] = &[
     ("rightHalf", "后半区触发（右半/下半）"),
     ("disabled", "关闭悬停（仅 Ctrl+Alt+N / 小挂件唤出）"),
 ];
+
+pub const THEME_MODES: &[(&str, &str)] = &[
+    ("dark", "深色毛玻璃（默认）"),
+    ("light", "浅色便利贴"),
+    ("system", "跟随系统"),
+];
+
+pub const HOTKEY_PRESETS: &[(&str, &str, &str)] = &[
+    ("ctrl_alt_n", "Ctrl+Alt+N（默认）", "Ctrl+Alt+N"),
+    ("ctrl_alt_c", "Ctrl+Alt+C", "Ctrl+Alt+C"),
+    ("alt_space", "Alt+Space", "Alt+Space"),
+    ("ctrl_shift_y", "Ctrl+Shift+Y", "Ctrl+Shift+Y"),
+    ("disabled", "关闭全局快捷键", "已关闭"),
+];
+
+#[allow(dead_code)]
+pub const REMINDER_REPEATS: &[(&str, &str)] = &[
+    ("none", "不重复"),
+    ("daily", "每天"),
+    ("weekdays", "工作日"),
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipLineBackupBundle {
+    pub format_version: u32,
+    pub exported_at: String,
+    pub tasks: Vec<TaskItem>,
+    #[serde(default)]
+    pub templates: Option<Vec<CustomTemplate>>,
+    #[serde(default)]
+    pub images: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomTemplate {
+    pub id: String,
+    pub name: String,
+    pub steps: Vec<String>,
+}
+
+pub fn default_templates() -> Vec<CustomTemplate> {
+    vec![
+        CustomTemplate {
+            id: "requirement".to_string(),
+            name: "需求".to_string(),
+            steps: vec![
+                "设计评审".to_string(),
+                "开发".to_string(),
+                "代码评审".to_string(),
+            ],
+        },
+        CustomTemplate {
+            id: "matter".to_string(),
+            name: "事项".to_string(),
+            steps: Vec::new(),
+        },
+    ]
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Rect {
@@ -88,6 +148,8 @@ pub struct TaskItem {
     pub created_at: String,
     pub completed_at: Option<String>,
     pub reminder_at: Option<String>,
+    #[serde(default = "default_none")]
+    pub reminder_repeat: String,
     pub reminder_fired: bool,
     pub tilt_angle: f64,
 }
@@ -105,6 +167,7 @@ struct RawTaskItem {
     created_at: Option<String>,
     completed_at: Option<String>,
     reminder_at: Option<String>,
+    reminder_repeat: Option<String>,
     reminder_fired: Option<bool>,
     tilt_angle: Option<f64>,
 }
@@ -143,6 +206,12 @@ pub struct AppSettings {
     pub top_hover_mode: String,
     #[serde(default = "default_true")]
     pub show_desktop_hint: bool,
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
+    #[serde(default = "default_hotkey_preset")]
+    pub hot_key_preset: String,
+    #[serde(default = "default_templates")]
+    pub templates: Vec<CustomTemplate>,
     #[serde(default)]
     pub preferred_display_id: Option<String>,
     #[serde(default)]
@@ -160,6 +229,9 @@ impl Default for AppSettings {
             hover_edge: default_hover_edge(),
             top_hover_mode: default_top_hover_mode(),
             show_desktop_hint: true,
+            theme_mode: default_theme_mode(),
+            hot_key_preset: default_hotkey_preset(),
+            templates: default_templates(),
             preferred_display_id: None,
             preferred_display_name: None,
             panel_height: DEFAULT_PANEL_HEIGHT,
@@ -182,6 +254,7 @@ pub struct Snapshot {
     pub items: Vec<EnrichedTaskItem>,
     pub all_active_count: usize,
     pub all_completed_count: usize,
+    pub can_undo_delete: bool,
     pub settings: SnapshotSettings,
     pub now: String,
 }
@@ -215,6 +288,48 @@ fn default_true() -> bool {
 
 fn default_panel_height() -> i32 {
     DEFAULT_PANEL_HEIGHT
+}
+
+fn default_none() -> String {
+    "none".to_string()
+}
+
+fn default_theme_mode() -> String {
+    "dark".to_string()
+}
+
+fn default_hotkey_preset() -> String {
+    "ctrl_alt_n".to_string()
+}
+
+pub fn normalize_repeat_rule(raw: Option<&str>) -> String {
+    match raw.unwrap_or("none") {
+        "daily" => "daily".to_string(),
+        "weekdays" => "weekdays".to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+/// 计算周期提醒的下一次触发时间（保留原时分；工作日自动跳过周六与周日）
+pub fn next_repeat_date(base: DateTime<Utc>, repeat_rule: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if repeat_rule == "none" {
+        return None;
+    }
+    let mut candidate = base;
+    for _ in 0..14 {
+        candidate += chrono::Duration::days(1);
+        if candidate <= now {
+            continue;
+        }
+        if repeat_rule == "weekdays" {
+            let wd = candidate.with_timezone(&Local).weekday();
+            if wd == chrono::Weekday::Sat || wd == chrono::Weekday::Sun {
+                continue;
+            }
+        }
+        return Some(candidate);
+    }
+    None
 }
 
 pub fn is_valid_priority(p: &str) -> bool {
@@ -333,6 +448,7 @@ fn normalize_task_item(raw: RawTaskItem) -> TaskItem {
         created_at,
         completed_at,
         reminder_at,
+        reminder_repeat: normalize_repeat_rule(raw.reminder_repeat.as_deref()),
         reminder_fired: raw.reminder_fired.unwrap_or(false),
         tilt_angle,
     }
@@ -378,30 +494,127 @@ pub fn get_reminder_text(item: &TaskItem, now: DateTime<Utc>) -> Option<String> 
         return None;
     }
     let dt = parse_iso_datetime(item.reminder_at.as_deref()?)?;
+    let suffix = match item.reminder_repeat.as_str() {
+        "daily" => " · 每天",
+        "weekdays" => " · 工作日",
+        _ => "",
+    };
     let remaining = (dt.timestamp_millis() - now.timestamp_millis()) / 1000;
     if remaining <= 0 {
-        return Some("已到期".to_string());
+        return Some(format!("已到期{}", suffix));
     }
     let minutes = (remaining + 59) / 60;
     if minutes < 60 {
-        return Some(format!("剩 {} 分", minutes));
+        return Some(format!("剩 {} 分{}", minutes, suffix));
     }
     let hours = minutes / 60;
     if hours < 24 {
         let rem_min = minutes % 60;
         return Some(if rem_min == 0 {
-            format!("剩 {} 小时", hours)
+            format!("剩 {} 小时{}", hours, suffix)
         } else {
-            format!("剩 {}h{}m", hours, rem_min)
+            format!("剩 {}h{}m{}", hours, rem_min, suffix)
         });
     }
     let days = hours / 24;
     let rem_hours = hours % 24;
     Some(if rem_hours == 0 {
-        format!("剩 {}天", days)
+        format!("剩 {}天{}", days, suffix)
     } else {
-        format!("剩 {}天{}h", days, rem_hours)
+        format!("剩 {}天{}h{}", days, rem_hours, suffix)
     })
+}
+
+/// 格式化单条便签为 Markdown 进度清单
+pub fn format_task_markdown(item: &TaskItem) -> String {
+    let check = if item.completed_at.is_some() { "x" } else { " " };
+    let heading = if !item.title.is_empty() {
+        item.title.clone()
+    } else if !item.body.is_empty() {
+        item.body.chars().take(40).collect()
+    } else {
+        "图片便签".to_string()
+    };
+    let mut suffix_parts = Vec::new();
+    if let Some(done_str) = format_short_time(item.completed_at.as_deref()) {
+        suffix_parts.push(format!("完成于 {}", done_str));
+    } else if let (_, Some(pct), _) = get_checklist_progress(item) {
+        suffix_parts.push(format!("进度 {}%", pct));
+    }
+    let suffix = if suffix_parts.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", suffix_parts.join(" · "))
+    };
+    let mut lines = vec![format!("- [{}] **{}**{}", check, heading, suffix)];
+    if !item.body.is_empty() && !item.title.is_empty() {
+        let summary: String = item.body.replace('\n', " ").chars().take(120).collect();
+        lines.push(format!("  - {}", summary));
+    }
+    for step in &item.checklist {
+        let sc = if step.is_done { "x" } else { " " };
+        let pct_suffix = if step.progress > 0 && step.progress < 100 {
+            format!(" ({}%)", step.progress)
+        } else {
+            String::new()
+        };
+        lines.push(format!("  - [{}] {}{}", sc, step.text, pct_suffix));
+    }
+    lines.join("\n")
+}
+
+/// 生成本周已完成 + 进行中周报 Markdown（周一 00:00 起算）
+pub fn format_weekly_report_markdown(items: &[TaskItem], now: DateTime<Utc>) -> String {
+    let local_now = now.with_timezone(&Local);
+    let days_from_mon = local_now.weekday().num_days_from_monday() as i64;
+    let week_start_local = (local_now - chrono::Duration::days(days_from_mon))
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|naive| naive.and_local_timezone(Local).earliest())
+        .unwrap_or(local_now);
+    let week_start_utc = week_start_local.with_timezone(&Utc);
+    let range_label = format!(
+        "{} ~ {}",
+        week_start_local.format("%m-%d"),
+        local_now.format("%m-%d")
+    );
+
+    let mut completed: Vec<&TaskItem> = items
+        .iter()
+        .filter(|it| {
+            it.completed_at
+                .as_deref()
+                .and_then(parse_iso_datetime)
+                .map(|d| d >= week_start_utc)
+                .unwrap_or(false)
+        })
+        .collect();
+    completed.sort_by(|a, b| {
+        let ta = a.completed_at.as_deref().and_then(parse_iso_datetime).map(|d| d.timestamp_millis()).unwrap_or(0);
+        let tb = b.completed_at.as_deref().and_then(parse_iso_datetime).map(|d| d.timestamp_millis()).unwrap_or(0);
+        tb.cmp(&ta)
+    });
+
+    let mut active: Vec<&TaskItem> = items.iter().filter(|it| it.completed_at.is_none()).collect();
+    active.sort_by(|a, b| a.sort_order.total_cmp(&b.sort_order));
+
+    let mut sections = Vec::new();
+    if !completed.is_empty() {
+        let rows: Vec<String> = completed.iter().map(|it| format_task_markdown(it)).collect();
+        sections.push(format!(
+            "## 本周已完成（{}，共 {} 项）\n{}",
+            range_label,
+            completed.len(),
+            rows.join("\n")
+        ));
+    } else {
+        sections.push(format!("## 本周已完成（{}）\n- 暂无已完成记录", range_label));
+    }
+    if !active.is_empty() {
+        let rows: Vec<String> = active.iter().map(|it| format_task_markdown(it)).collect();
+        sections.push(format!("## 进行中（共 {} 项）\n{}", active.len(), rows.join("\n")));
+    }
+    sections.join("\n\n")
 }
 
 pub fn get_notification_summary(item: &TaskItem) -> String {
@@ -548,6 +761,7 @@ pub struct TaskStore {
     pub images_directory: PathBuf,
     pub items: Vec<TaskItem>,
     pub settings: AppSettings,
+    pub pending_deleted: Option<(TaskItem, usize)>,
 }
 
 impl TaskStore {
@@ -564,6 +778,7 @@ impl TaskStore {
             images_directory,
             items: Vec::new(),
             settings: AppSettings::default(),
+            pending_deleted: None,
         };
         store.load_settings();
         store.load_tasks();
@@ -668,6 +883,7 @@ impl TaskStore {
             items,
             all_active_count: self.get_all_active_count(),
             all_completed_count: self.get_all_completed_count(),
+            can_undo_delete: self.pending_deleted.is_some(),
             settings: SnapshotSettings {
                 base: self.settings.clone(),
                 card_height,
@@ -706,6 +922,78 @@ impl TaskStore {
     pub fn set_show_desktop_hint(&mut self, show: bool) {
         self.settings.show_desktop_hint = show;
         self.save_settings();
+    }
+
+    pub fn set_theme_mode(&mut self, mode: &str) {
+        if THEME_MODES.iter().any(|(v, _)| *v == mode) {
+            self.settings.theme_mode = mode.to_string();
+            self.save_settings();
+        }
+    }
+
+    pub fn set_hotkey_preset(&mut self, preset: &str) {
+        if HOTKEY_PRESETS.iter().any(|(v, _, _)| *v == preset) {
+            self.settings.hot_key_preset = preset.to_string();
+            self.save_settings();
+        }
+    }
+
+    pub fn save_template(&mut self, id: &str, name: &str, steps: Vec<String>) -> bool {
+        let clean_name = name.trim().to_string();
+        if clean_name.is_empty() {
+            return false;
+        }
+        let clean_steps: Vec<String> = steps
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if let Some(tpl) = self.settings.templates.iter_mut().find(|t| t.id == id) {
+            tpl.name = clean_name;
+            tpl.steps = clean_steps;
+        } else {
+            self.settings.templates.push(CustomTemplate {
+                id: id.to_string(),
+                name: clean_name,
+                steps: clean_steps,
+            });
+        }
+        self.save_settings();
+        true
+    }
+
+    pub fn add_template(&mut self, name: &str, steps: Vec<String>) -> Option<CustomTemplate> {
+        let clean_name = name.trim().to_string();
+        if clean_name.is_empty() {
+            return None;
+        }
+        let clean_steps: Vec<String> = steps
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let tpl = CustomTemplate {
+            id: new_uuid(),
+            name: clean_name,
+            steps: clean_steps,
+        };
+        self.settings.templates.push(tpl.clone());
+        self.save_settings();
+        Some(tpl)
+    }
+
+    pub fn delete_template(&mut self, id: &str) -> bool {
+        if self.settings.templates.len() <= 1 {
+            return false;
+        }
+        let before = self.settings.templates.len();
+        self.settings.templates.retain(|t| t.id != id);
+        if self.settings.templates.len() != before {
+            self.save_settings();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn set_top_hover_mode(&mut self, mode: &str) {
@@ -827,6 +1115,7 @@ impl TaskStore {
         checklist: Vec<RawChecklistItem>,
         reminder_minutes: Option<f64>,
         reminder_date: Option<&str>,
+        reminder_repeat: Option<&str>,
     ) -> Option<TaskItem> {
         let clean_title = title.trim().to_string();
         let clean_body = body.trim().to_string();
@@ -868,6 +1157,12 @@ impl TaskStore {
             .map(|it| it.sort_order)
             .fold(0.0_f64, f64::max);
 
+        let repeat = if reminder_at.is_some() {
+            normalize_repeat_rule(reminder_repeat)
+        } else {
+            "none".to_string()
+        };
+
         let item = TaskItem {
             tilt_angle: compute_tilt_angle(&id),
             id,
@@ -884,6 +1179,7 @@ impl TaskStore {
             created_at: Utc::now().to_rfc3339(),
             completed_at: None,
             reminder_at,
+            reminder_repeat: repeat,
             reminder_fired: false,
         };
 
@@ -981,6 +1277,24 @@ impl TaskStore {
         true
     }
 
+    pub fn update_checklist_item_text(&mut self, task_id: &str, step_id: &str, text: &str) -> bool {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Some(it) = self.items.iter_mut().find(|x| x.id == task_id) else {
+            return false;
+        };
+        let Some(step) = it.checklist.iter_mut().find(|s| s.id == step_id) else {
+            return false;
+        };
+        if step.text != trimmed {
+            step.text = trimmed.to_string();
+            self.save_tasks();
+        }
+        true
+    }
+
     pub fn delete_checklist_item(&mut self, task_id: &str, step_id: &str) -> bool {
         let Some(it) = self.items.iter_mut().find(|x| x.id == task_id) else {
             return false;
@@ -1050,44 +1364,89 @@ impl TaskStore {
         Some(next)
     }
 
-    pub fn set_reminder_minutes(&mut self, id: &str, minutes: Option<f64>) -> Option<String> {
+    pub fn set_reminder_minutes(
+        &mut self,
+        id: &str,
+        minutes: Option<f64>,
+        repeat_rule: Option<&str>,
+    ) -> Option<String> {
         let it = self.items.iter_mut().find(|x| x.id == id)?;
         if let Some(m) = minutes.filter(|&v| v > 0.0) {
             it.reminder_at =
                 Some((Utc::now() + chrono::Duration::milliseconds((m * 60_000.0) as i64)).to_rfc3339());
+            if let Some(r) = repeat_rule {
+                it.reminder_repeat = normalize_repeat_rule(Some(r));
+            }
             it.reminder_fired = false;
+            let rep_suffix = match it.reminder_repeat.as_str() {
+                "daily" => "（每天）",
+                "weekdays" => "（工作日）",
+                _ => "",
+            };
             self.save_tasks();
             let mi = m.round() as i64;
             if mi % 1440 == 0 {
-                Some(format!("已设置 {} 天后提醒", mi / 1440))
+                Some(format!("已设置 {} 天后提醒{}", mi / 1440, rep_suffix))
             } else if mi % 60 == 0 {
-                Some(format!("已设置 {} 小时后提醒", mi / 60))
+                Some(format!("已设置 {} 小时后提醒{}", mi / 60, rep_suffix))
             } else {
-                Some(format!("已设置 {} 分钟后提醒", mi))
+                Some(format!("已设置 {} 分钟后提醒{}", mi, rep_suffix))
             }
         } else {
             it.reminder_at = None;
+            it.reminder_repeat = "none".to_string();
             it.reminder_fired = false;
             self.save_tasks();
             Some("已取消提醒".to_string())
         }
     }
 
-    pub fn set_reminder_date(&mut self, id: &str, iso_date: Option<&str>) -> Option<String> {
+    pub fn set_reminder_date(
+        &mut self,
+        id: &str,
+        iso_date: Option<&str>,
+        repeat_rule: Option<&str>,
+    ) -> Option<String> {
         let it = self.items.iter_mut().find(|x| x.id == id)?;
         if let Some(raw) = iso_date {
             let dt = parse_iso_datetime(raw)?;
             let iso = dt.to_rfc3339();
             let label = format_reminder_exact_time(Some(&iso)).unwrap_or_default();
             it.reminder_at = Some(iso);
+            if let Some(r) = repeat_rule {
+                it.reminder_repeat = normalize_repeat_rule(Some(r));
+            }
             it.reminder_fired = false;
+            let rep_suffix = match it.reminder_repeat.as_str() {
+                "daily" => "（每天）",
+                "weekdays" => "（工作日）",
+                _ => "",
+            };
             self.save_tasks();
-            Some(format!("已设提醒：{}", label))
+            Some(format!("已设提醒：{}{}", label, rep_suffix))
         } else {
             it.reminder_at = None;
+            it.reminder_repeat = "none".to_string();
             it.reminder_fired = false;
             self.save_tasks();
             Some("已取消提醒".to_string())
+        }
+    }
+
+    pub fn snooze_reminder(&mut self, id: &str, minutes: f64) -> Option<String> {
+        if minutes <= 0.0 {
+            return None;
+        }
+        let it = self.items.iter_mut().find(|x| x.id == id)?;
+        it.reminder_at =
+            Some((Utc::now() + chrono::Duration::milliseconds((minutes * 60_000.0) as i64)).to_rfc3339());
+        it.reminder_fired = false;
+        self.save_tasks();
+        let mi = minutes.round() as i64;
+        if mi % 60 == 0 {
+            Some(format!("已推迟 {} 小时后再提醒", mi / 60))
+        } else {
+            Some(format!("已推迟 {} 分钟后再提醒", mi))
         }
     }
 
@@ -1119,16 +1478,34 @@ impl TaskStore {
         }
     }
 
+    /// 删除便签并暂存 5 秒撤销缓冲（超期后才清理图片文件，避免误删不可恢复）
     pub fn delete_task(&mut self, id: &str) -> bool {
         let Some(idx) = self.items.iter().position(|x| x.id == id) else {
             return false;
         };
-        if let Some(old) = self.items[idx].image_file_name.clone() {
-            self.remove_image_file(&old);
-        }
-        self.items.remove(idx);
+        self.purge_pending_deleted();
+        let removed = self.items.remove(idx);
+        self.pending_deleted = Some((removed, idx));
         self.save_tasks();
         true
+    }
+
+    pub fn undo_delete(&mut self) -> bool {
+        let Some((item, idx)) = self.pending_deleted.take() else {
+            return false;
+        };
+        let insert_idx = idx.min(self.items.len());
+        self.items.insert(insert_idx, item);
+        self.save_tasks();
+        true
+    }
+
+    pub fn purge_pending_deleted(&mut self) {
+        if let Some((item, _)) = self.pending_deleted.take() {
+            if let Some(old) = item.image_file_name {
+                self.remove_image_file(&old);
+            }
+        }
     }
 
     pub fn clear_completed(&mut self) -> usize {
@@ -1156,10 +1533,16 @@ impl TaskStore {
             }
             if let Some(dt) = it.reminder_at.as_deref().and_then(parse_iso_datetime) {
                 if dt.timestamp_millis() <= now.timestamp_millis() {
-                    it.reminder_fired = true;
-                    mutated = true;
                     let summary = get_notification_summary(it);
                     triggered.push((it.clone(), summary));
+                    if let Some(next_dt) = next_repeat_date(dt, &it.reminder_repeat, now) {
+                        // 周期提醒触发后自动顺延到下一周期
+                        it.reminder_at = Some(next_dt.to_rfc3339());
+                        it.reminder_fired = false;
+                    } else {
+                        it.reminder_fired = true;
+                    }
+                    mutated = true;
                 }
             }
         }
@@ -1181,6 +1564,74 @@ impl TaskStore {
     fn remove_image_file(&self, file_name: &str) {
         let path = self.images_directory.join(file_name);
         let _ = fs::remove_file(path);
+    }
+
+    /// 导出包含全部便签、自定义模板与图片的跨平台单文件备份（.clipline.json，与 macOS 互通）
+    pub fn export_backup(&self, dest: &Path) -> Result<usize, String> {
+        use base64::Engine as _;
+        let mut images = std::collections::HashMap::new();
+        for item in &self.items {
+            if let Some(ref fname) = item.image_file_name {
+                let p = self.images_directory.join(fname);
+                if let Ok(bytes) = fs::read(p) {
+                    images.insert(
+                        fname.clone(),
+                        base64::engine::general_purpose::STANDARD.encode(bytes),
+                    );
+                }
+            }
+        }
+        let bundle = ClipLineBackupBundle {
+            format_version: 1,
+            exported_at: Utc::now().to_rfc3339(),
+            tasks: self.items.clone(),
+            templates: Some(self.settings.templates.clone()),
+            images,
+        };
+        let json = serde_json::to_vec_pretty(&bundle).map_err(|e| e.to_string())?;
+        atomic_write_file(dest, &json).map_err(|e| e.to_string())?;
+        Ok(self.items.len())
+    }
+
+    /// 导入跨平台备份文件并按 ID 去重合并（保留已有数据）
+    pub fn import_backup(&mut self, src: &Path) -> Result<usize, String> {
+        use base64::Engine as _;
+        let content = fs::read_to_string(src).map_err(|e| e.to_string())?;
+        let bundle: ClipLineBackupBundle =
+            serde_json::from_str(&content).map_err(|_| "备份文件格式无效".to_string())?;
+
+        let _ = fs::create_dir_all(&self.images_directory);
+        for (fname, b64) in &bundle.images {
+            if fname.contains('/') || fname.contains('\\') || fname.contains("..") {
+                continue;
+            }
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                let _ = atomic_write_file(&self.images_directory.join(fname), &bytes);
+            }
+        }
+
+        let mut existing: std::collections::HashSet<String> =
+            self.items.iter().map(|it| it.id.clone()).collect();
+        let mut imported = 0usize;
+        for item in bundle.tasks {
+            if existing.insert(item.id.clone()) {
+                self.items.push(item);
+                imported += 1;
+            }
+        }
+
+        if let Some(tpls) = bundle.templates {
+            let mut tpl_ids: std::collections::HashSet<String> =
+                self.settings.templates.iter().map(|t| t.id.clone()).collect();
+            for tpl in tpls {
+                if !tpl.name.trim().is_empty() && tpl_ids.insert(tpl.id.clone()) {
+                    self.settings.templates.push(tpl);
+                }
+            }
+            self.save_settings();
+        }
+        self.save_tasks();
+        Ok(imported)
     }
 
     pub fn save_tasks(&self) {
@@ -1218,6 +1669,15 @@ impl TaskStore {
             if !TOP_HOVER_MODES.iter().any(|(v, _)| *v == saved.top_hover_mode) {
                 saved.top_hover_mode = default_top_hover_mode();
             }
+            if !THEME_MODES.iter().any(|(v, _)| *v == saved.theme_mode) {
+                saved.theme_mode = default_theme_mode();
+            }
+            if !HOTKEY_PRESETS.iter().any(|(v, _, _)| *v == saved.hot_key_preset) {
+                saved.hot_key_preset = default_hotkey_preset();
+            }
+            if saved.templates.is_empty() {
+                saved.templates = default_templates();
+            }
             saved.panel_height = saved.panel_height.clamp(MIN_PANEL_HEIGHT, MAX_PANEL_HEIGHT);
             self.settings = saved;
         }
@@ -1244,7 +1704,7 @@ mod tests {
             RawChecklistItem { id: None, text: Some("代码评审".into()), progress: Some(0.0), is_done: Some(false) },
         ];
         let task = store
-            .add_task("登录改版需求", "测试正文", None, "medium", req_steps, None, None)
+            .add_task("登录改版需求", "测试正文", None, "medium", req_steps, None, None, None)
             .expect("should create task");
         assert_eq!(task.checklist.len(), 3);
         assert_eq!(task.priority, "medium");
@@ -1252,8 +1712,34 @@ mod tests {
         let s0 = task.checklist[0].id.clone();
         let s2 = task.checklist[2].id.clone();
         assert!(store.move_checklist_item(&task.id, &s2, &s0));
+        assert!(store.update_checklist_item_text(&task.id, &s2, "代码走查"));
         let reloaded = TaskStore::new(dir.clone());
-        assert_eq!(reloaded.get_item(&task.id).unwrap().checklist[0].text, "代码评审");
+        assert_eq!(reloaded.get_item(&task.id).unwrap().checklist[0].text, "代码走查");
+
+        // 误删可撤销、自定义模板、推迟与 Markdown 导出验证
+        assert!(store.delete_task(&task.id));
+        assert!(store.get_item(&task.id).is_none());
+        assert!(store.undo_delete());
+        assert!(store.get_item(&task.id).is_some());
+
+        let tpl = store.add_template("Bug修复", vec!["复现".into(), "修复".into()]).unwrap();
+        assert_eq!(tpl.steps.len(), 2);
+        assert!(store.delete_template(&tpl.id));
+
+        assert!(store.snooze_reminder(&task.id, 10.0).is_some());
+        let md = format_task_markdown(store.get_item(&task.id).unwrap());
+        assert!(md.contains("**登录改版需求**"));
+        assert!(md.contains("代码走查"));
+        let weekly = format_weekly_report_markdown(&store.items, Utc::now());
+        assert!(weekly.contains("本周已完成"));
+
+        // 备份包导出与导入闭环验证
+        let backup_path = dir.join("backup.clipline.json");
+        assert_eq!(store.export_backup(&backup_path).unwrap(), store.items.len());
+        let dir2 = temp_dir("backup-import");
+        let mut store2 = TaskStore::new(dir2.clone());
+        assert_eq!(store2.import_backup(&backup_path).unwrap(), store.items.len());
+        let _ = fs::remove_dir_all(dir2);
 
         let _ = fs::remove_dir_all(dir);
     }
@@ -1263,7 +1749,7 @@ mod tests {
         let dir = temp_dir("multiline");
         let mut store = TaskStore::new(dir.clone());
         let task = store
-            .add_task("多行测试", "", None, "normal", vec![], None, None)
+            .add_task("多行测试", "", None, "normal", vec![], None, None, None)
             .unwrap();
         let added = store.add_checklist_items(&task.id, "  接口联调 \r\n\n 灰度验证 \r 自测回归  ");
         assert_eq!(added.len(), 3);
@@ -1278,7 +1764,7 @@ mod tests {
         let dir = temp_dir("hover");
         let mut store = TaskStore::new(dir.clone());
         for i in 0..10 {
-            store.add_task(&format!("任务 {}", i), "", None, "normal", vec![], None, None);
+            store.add_task(&format!("任务 {}", i), "", None, "normal", vec![], None, None, None);
         }
         let ctx = ViewContext::default();
         assert_eq!(store.effective_panel_height(1280, 800, &ctx), DEFAULT_PANEL_HEIGHT);
