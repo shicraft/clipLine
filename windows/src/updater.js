@@ -4,9 +4,9 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
-// GitHub Releases 最新版本接口与手动下载兜底页
-const LATEST_RELEASE_API = 'https://api.github.com/repos/shiruijie97-source/clipLine/releases/latest';
-const RELEASES_PAGE_URL = 'https://github.com/shiruijie97-source/clipLine/releases';
+// GitHub Releases 最新版本接口与手动下载兜底页（已同步更新为 shicraft 仓库地址）
+const LATEST_RELEASE_API = 'https://api.github.com/repos/shicraft/clipLine/releases/latest';
+const RELEASES_PAGE_URL = 'https://github.com/shicraft/clipLine/releases';
 
 /**
  * 解析语义化版本元组（忽略前缀 v/V 与预发布标签）

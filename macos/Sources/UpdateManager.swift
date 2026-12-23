@@ -31,8 +31,8 @@ struct GitHubRelease: Decodable {
 /// 基于 GitHub Releases 的应用内一键更新管理器（支持启动静默检查、弹窗确认、下载校验、原地替换并自动重启）
 @MainActor
 final class UpdateManager {
-    static let latestReleaseAPI = URL(string: "https://api.github.com/repos/shiruijie97-source/clipLine/releases/latest")!
-    static let releasesPageURL = URL(string: "https://github.com/shiruijie97-source/clipLine/releases")!
+    static let latestReleaseAPI = URL(string: "https://api.github.com/repos/shicraft/clipLine/releases/latest")!
+    static let releasesPageURL = URL(string: "https://github.com/shicraft/clipLine/releases")!
 
     private let onToast: (String) -> Void
     private let onStatusTextChanged: ((String?) -> Void)?

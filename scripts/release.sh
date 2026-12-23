@@ -3,7 +3,7 @@ set -euo pipefail
 
 # 本机一键双端打包并发布到 GitHub Release（macOS Apple Silicon .zip + Windows x64 绿色单文件 .exe）
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-REPO="shiruijie97-source/clipLine"
+REPO="shicraft/clipLine"
 TAG="${1:-$(git -C "$ROOT_DIR" describe --tags --abbrev=0)}"
 
 if [ -z "$TAG" ]; then
