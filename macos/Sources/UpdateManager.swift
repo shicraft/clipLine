@@ -99,6 +99,7 @@ final class UpdateManager {
         isChecking = true
         if !silent {
             onStatusTextChanged?("正在检查更新...")
+            onToast("正在检查更新...")
         }
 
         Task {
@@ -110,11 +111,7 @@ final class UpdateManager {
             }
 
             do {
-                var req = URLRequest(url: Self.latestReleaseAPI, timeoutInterval: 15)
-                req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                req.setValue("ClipLine/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
-
-                let (data, response) = try await URLSession.shared.data(for: req)
+                let (data, response) = try await self.fetchLatestReleaseDataWithRetry()
                 guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
                     throw NSError(domain: "ClipLine.Update", code: code, userInfo: [
@@ -126,7 +123,7 @@ final class UpdateManager {
                 let current = Self.currentVersion
                 guard Self.isVersionNewer(release.tagName, than: current) else {
                     if !silent {
-                        self.onToast("当前已是最新版本（v\(current)）")
+                        self.presentUpToDateAlert(currentVersion: current)
                     }
                     return
                 }
@@ -136,11 +133,49 @@ final class UpdateManager {
                 if !silent {
                     self.presentFailureAlert(
                         title: "检查更新失败",
-                        message: "无法连接 GitHub 获取最新版本：\(error.localizedDescription)\n你也可以直接打开浏览器手动查看。"
+                        message: "无法连接 GitHub 获取最新版本：\(error.localizedDescription)\n若开启了代理可稍后重试，或直接打开浏览器手动查看。"
                     )
                 }
             }
         }
+    }
+
+    /// 使用独立 ephemeral 会话请求最新 Release（避免系统休眠或代理重启后 URLSession.shared 复用失效 TLS 连接），并在瞬时网络/TLS 抖动时自动重试一次
+    private func fetchLatestReleaseDataWithRetry() async throws -> (Data, URLResponse) {
+        let retryableCodes: Set<Int> = [
+            NSURLErrorSecureConnectionFailed,
+            NSURLErrorNetworkConnectionLost,
+            NSURLErrorCannotConnectToHost,
+            NSURLErrorTimedOut
+        ]
+
+        var lastError: Error?
+        for attempt in 0..<2 {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 15
+            config.timeoutIntervalForResource = 20
+            config.requestCachePolicy = .reloadIgnoringLocalCacheData
+            config.urlCache = nil
+            let session = URLSession(configuration: config)
+            defer { session.finishTasksAndInvalidate() }
+
+            var req = URLRequest(url: Self.latestReleaseAPI, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            req.setValue("ClipLine/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
+
+            do {
+                return try await session.data(for: req)
+            } catch {
+                lastError = error
+                let code = (error as NSError).code
+                if attempt == 0 && retryableCodes.contains(code) {
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    continue
+                }
+                throw error
+            }
+        }
+        throw lastError ?? NSError(domain: "ClipLine.Update", code: -1, userInfo: [NSLocalizedDescriptionKey: "网络连接失败"])
     }
 
     private func presentUpdatePrompt(release: GitHubRelease, currentVersion: String) {
@@ -202,7 +237,10 @@ final class UpdateManager {
                 let config = URLSessionConfiguration.ephemeral
                 config.timeoutIntervalForRequest = 30
                 config.timeoutIntervalForResource = 180
+                config.requestCachePolicy = .reloadIgnoringLocalCacheData
+                config.urlCache = nil
                 let session = URLSession(configuration: config)
+                defer { session.finishTasksAndInvalidate() }
                 var req = URLRequest(url: downloadURL)
                 req.setValue("ClipLine/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
 
@@ -321,6 +359,16 @@ final class UpdateManager {
     private func openReleasePage(_ urlString: String) {
         let url = URL(string: urlString) ?? Self.releasesPageURL
         NSWorkspace.shared.open(url)
+    }
+
+    private func presentUpToDateAlert(currentVersion: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "当前已是最新版本"
+        alert.informativeText = "ClipLine v\(currentVersion) 已是最新版本，无需更新。"
+        alert.addButton(withTitle: "好")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     private func presentFailureAlert(title: String, message: String) {

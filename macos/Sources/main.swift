@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var cancellables = Set<AnyCancellable>()
     private var launchAtLoginMenuItem: NSMenuItem?
     private var checkUpdateMenuItem: NSMenuItem?
+    private var updateStatusBadge: String?
     private var updateManager: UpdateManager!
     private var hoverModeMenuItems: [TopHoverMode: NSMenuItem] = [:]
     private var displaySubmenu: NSMenu?
@@ -68,7 +69,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         updateManager = UpdateManager(
             onToast: { [weak self] msg in self?.store.showToast(msg) },
             onStatusTextChanged: { [weak self] statusText in
-                self?.checkUpdateMenuItem?.title = statusText ?? "检查更新（当前 v\(UpdateManager.currentVersion)）"
+                guard let self else { return }
+                self.checkUpdateMenuItem?.title = statusText ?? "检查更新（当前 v\(UpdateManager.currentVersion)）"
+                if let statusText {
+                    self.updateStatusBadge = statusText.contains("下载") ? " 更新中..." : " 检查中..."
+                } else {
+                    self.updateStatusBadge = nil
+                }
+                self.updateStatusButtonTitle()
             }
         )
         setupStatusItem()
@@ -168,7 +176,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             symbol.isTemplate = true
             button.image = symbol
         }
-        button.title = count > 0 ? " \(count)" : ""
+        if let badge = updateStatusBadge {
+            button.title = badge
+        } else {
+            button.title = count > 0 ? " \(count)" : ""
+        }
     }
 
     @objc private func toggleBar() {

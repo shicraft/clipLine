@@ -648,7 +648,15 @@ function createTray() {
 function updateTrayTooltipAndMenu() {
   if (!tray || !store) return;
   const activeCount = store.getAllActiveCount();
-  tray.setToolTip(activeCount > 0 ? `ClipLine（${activeCount} 条待办）` : 'ClipLine 临时任务便签栏');
+  // 检查或下载更新期间在托盘悬浮提示中优先展示实时更新状态
+  const updateStatus = updater?.getStatusText();
+  tray.setToolTip(
+    updateStatus
+      ? `ClipLine（${updateStatus}）`
+      : activeCount > 0
+      ? `ClipLine（${activeCount} 条待办）`
+      : 'ClipLine 临时任务便签栏'
+  );
 
   const displays = getAvailableDisplays();
   const activeDisplayIdx = TaskStore.resolvePreferredDisplayIndex(
@@ -748,10 +756,13 @@ function updateTrayTooltipAndMenu() {
       }
     },
     {
-      // 托盘手动检查更新入口（下载中动态显示状态文案）
+      // 托盘手动检查更新入口（下载中动态显示状态文案，点击时确保悬浮栏可见以便立即展示轻提示）
       label: updater?.getStatusText() || `检查更新（当前 v${app.getVersion()}）`,
       click: () => {
-        if (updater) updater.checkForUpdates({ silent: false });
+        if (updater) {
+          showBar(false);
+          updater.checkForUpdates({ silent: false });
+        }
       }
     },
     { type: 'separator' },

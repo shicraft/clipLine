@@ -250,7 +250,11 @@ function createUpdater({ app, net, dialog, shell, getTargetExecutable, onToast, 
 
     isChecking = true;
     if (!silent) {
+      // 手动点击检查更新时立即反馈状态与轻提示，避免请求期间无响应感
       setStatus('正在检查更新...');
+      if (typeof onToast === 'function') {
+        onToast('正在检查更新...');
+      }
     }
 
     const controller = new AbortController();
@@ -258,13 +262,31 @@ function createUpdater({ app, net, dialog, shell, getTargetExecutable, onToast, 
 
     try {
       const currentVersion = app.getVersion();
-      const resp = await net.fetch(LATEST_RELEASE_API, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': `ClipLine/${currentVersion}`
-        },
-        signal: controller.signal
-      });
+      // 禁用缓存并在休眠唤醒/代理切换引起的瞬时 TLS 或网络抖动时自动重试一次
+      let resp = null;
+      let lastFetchErr = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          resp = await net.fetch(LATEST_RELEASE_API, {
+            cache: 'no-store',
+            headers: {
+              Accept: 'application/vnd.github+json',
+              'User-Agent': `ClipLine/${currentVersion}`
+            },
+            signal: controller.signal
+          });
+          lastFetchErr = null;
+          break;
+        } catch (fetchErr) {
+          lastFetchErr = fetchErr;
+          if (attempt === 0 && !controller.signal.aborted) {
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            continue;
+          }
+          throw fetchErr;
+        }
+      }
+      if (lastFetchErr) throw lastFetchErr;
       if (!resp.ok) {
         throw new Error(`GitHub 接口返回异常状态码（${resp.status}）`);
       }
@@ -272,8 +294,16 @@ function createUpdater({ app, net, dialog, shell, getTargetExecutable, onToast, 
       const latestTag = String(release?.tag_name || '');
 
       if (!isVersionNewer(latestTag, currentVersion)) {
-        if (!silent && typeof onToast === 'function') {
-          onToast(`当前已是最新版本（v${currentVersion}）`);
+        if (!silent) {
+          // 手动检查已是最新版时弹出明确对话框，即使悬浮栏已隐藏也能立即看到结果
+          await dialog.showMessageBox({
+            type: 'info',
+            title: '当前已是最新版本',
+            message: '当前已是最新版本',
+            detail: `ClipLine v${currentVersion} 已是最新版本，无需更新。`,
+            buttons: ['好'],
+            defaultId: 0
+          });
         }
         return;
       }
