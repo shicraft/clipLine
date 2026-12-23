@@ -1,6 +1,6 @@
 [package]
 name = "clipline"
-version = "1.0.6"
+version = "1.0.7"
 description = "ClipLine — 四边木夹子临时任务悬浮便签栏（Windows 轻量版）"
 authors = ["shi"]
 edition = "2021"

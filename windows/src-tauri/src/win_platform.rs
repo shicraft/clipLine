@@ -41,7 +41,7 @@ mod imp {
         GetCursorPos, GetWindowLongW, MessageBoxW, SetWindowLongW, SetWindowPos, ShowWindow,
         GWL_EXSTYLE, HWND_TOPMOST, IDCANCEL, IDNO, IDYES, MB_ICONINFORMATION, MB_ICONWARNING,
         MB_OK, MB_TOPMOST, MB_YESNO, MB_YESNOCANCEL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_SHOWWINDOW, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+        SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
         WS_EX_TRANSPARENT,
     };
 
@@ -157,6 +157,14 @@ mod imp {
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
             SetWindowPos(hwnd, HWND_TOPMOST, r.x, r.y, r.width, r.height, flags);
+        }
+    }
+
+    // 直接调用 Win32 SW_HIDE：悬停无焦点显示走 SW_SHOWNOACTIVATE 时，tao 内部 VISIBLE 仍为 false 会跳过 bar.hide()
+    pub fn hide_window(hwnd_raw: isize) {
+        let hwnd = hwnd_raw as HWND;
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
         }
     }
 
@@ -506,6 +514,7 @@ mod imp {
         }]
     }
     pub fn set_window_bounds_topmost(_hwnd: isize, _r: Rect, _show_no_activate: bool) {}
+    pub fn hide_window(_hwnd: isize) {}
     pub fn set_window_tool_style(_hwnd: isize) {}
     pub fn set_window_click_through(_hwnd: isize, _ignore: bool) {}
     pub fn is_launch_at_login_enabled() -> bool {

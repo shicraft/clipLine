@@ -424,6 +424,10 @@ fn hide_bar(app: &AppHandle, force: bool) {
     }
     apply_ignore_mouse(app, false);
     if let Some(bar) = app.get_webview_window("bar") {
+        // 先走 Win32 SW_HIDE 确保悬停无焦点唤出（SW_SHOWNOACTIVATE）也能真正隐藏，再同步 tao 内部可见态
+        if let Some(hwnd) = window_hwnd(&bar) {
+            win_platform::hide_window(hwnd);
+        }
         let _ = bar.hide();
     }
     sync_hint_visibility(app);
@@ -582,7 +586,8 @@ fn sync_hint_visibility(app: &AppHandle) {
         )
     };
     if should_show {
-        if let Some(win) = ensure_hint_window(app) {
+        // 小挂件窗口在 setup 阶段已预创建，避免在同步命令或托盘菜单回调中 build() 触发 WebView2 死锁
+        if let Some(win) = app.get_webview_window("hint") {
             let (dx, dy, pw, ph) = default_hint_phys_pos(app);
             let (x, y) = custom_pos.unwrap_or((dx, dy));
             if let Some(hwnd) = window_hwnd(&win) {
@@ -602,6 +607,9 @@ fn sync_hint_visibility(app: &AppHandle) {
             let _ = win.set_always_on_top(true);
         }
     } else if let Some(win) = app.get_webview_window("hint") {
+        if let Some(hwnd) = window_hwnd(&win) {
+            win_platform::hide_window(hwnd);
+        }
         let _ = win.hide();
     }
 }
@@ -618,12 +626,16 @@ fn open_note_window_impl(app: &AppHandle, task_id: &str) {
     }
 
     let state = app.state::<AppState>();
-    let (has_image, checklist_len) = {
+    let (has_image, checklist_len, is_light_theme) = {
         let store = state.store.lock().unwrap();
         let Some(item) = store.get_item(task_id) else {
             return;
         };
-        (item.image_file_name.is_some(), item.checklist.len() as i32)
+        (
+            item.image_file_name.is_some(),
+            item.checklist.len() as i32,
+            store.settings.theme_mode == "light",
+        )
     };
 
     let dm = resolve_target_display(app);
@@ -644,17 +656,24 @@ fn open_note_window_impl(app: &AppHandle, task_id: &str) {
         &dm,
     );
 
+    let bg_color = if is_light_theme {
+        tauri::window::Color(253, 251, 242, 255)
+    } else {
+        tauri::window::Color(28, 30, 38, 255)
+    };
+
     let url = format!("detail.html?taskID={}", task_id);
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title("ClipLine 便签详情")
         .inner_size(width as f64, height as f64)
         .min_inner_size(420.0, 340.0)
+        .background_color(bg_color)
         .decorations(false)
         .transparent(false)
         .resizable(true)
         .always_on_top(true)
         .disable_drag_drop_handler()
-        .visible(true);
+        .visible(false);
 
     if let Ok(icon) = TauriImage::from_bytes(APP_ICON_PNG) {
         if let Ok(next) = builder.icon(icon) {
@@ -666,6 +685,7 @@ fn open_note_window_impl(app: &AppHandle, task_id: &str) {
 
     if let Ok(win) = builder.build() {
         let _ = win.set_position(tauri::PhysicalPosition::new(phys.x, phys.y));
+        let _ = win.show();
         let _ = win.set_focus();
     }
 }
@@ -743,13 +763,14 @@ fn open_sticky_note_impl(app: &AppHandle, task_id: &str) {
         .skip_taskbar(true)
         .always_on_top(true)
         .disable_drag_drop_handler()
-        .visible(true)
+        .visible(false)
         .build()
     {
         if let Some(hwnd) = window_hwnd(&win) {
             win_platform::set_window_tool_style(hwnd);
         }
         let _ = win.set_position(tauri::PhysicalPosition::new(phys.x, phys.y));
+        let _ = win.show();
         show_toast(app, "已撕下贴到桌面（可拖动与调透明度）");
     }
 }
@@ -1072,9 +1093,11 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
             show_toast(app, "已复制本周周报（Markdown）");
         }
     } else if id == "export_backup" {
-        export_backup_interactive(app);
+        let a = app.clone();
+        thread::spawn(move || export_backup_interactive(&a));
     } else if id == "import_backup" {
-        import_backup_interactive(app);
+        let a = app.clone();
+        thread::spawn(move || import_backup_interactive(&a));
     } else if let Some(mode) = id.strip_prefix("theme:") {
         state.store.lock().unwrap().set_theme_mode(mode);
         broadcast_state(app);
@@ -1697,7 +1720,7 @@ fn copy_task_image(app: AppHandle, task_id: String) -> bool {
 }
 
 #[tauri::command]
-fn pick_image(app: AppHandle, task_id: Option<String>) -> Option<serde_json::Value> {
+async fn pick_image(app: AppHandle, task_id: Option<String>) -> Option<serde_json::Value> {
     let chosen = rfd::FileDialog::new()
         .set_title("选择要放入便签的图片")
         .add_filter("图片文件", &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
@@ -2189,8 +2212,9 @@ fn show_toast_cmd(app: AppHandle, message: String) {
     show_toast(&app, &message);
 }
 
+// 必须使用 async command：Windows 下在同步 Tauri command 内调用 WebviewWindowBuilder::build() 会触发 WebView2 死锁导致白屏（wry#583）
 #[tauri::command]
-fn open_note_window(app: AppHandle, task_id: String) -> bool {
+async fn open_note_window(app: AppHandle, task_id: String) -> bool {
     open_note_window_impl(&app, &task_id);
     true
 }
@@ -2236,8 +2260,9 @@ fn copy_image_data_url(app: AppHandle, data_url: String) -> bool {
     }
 }
 
+// 必须使用 async command，避免在同步 IPC 回调线程创建贴纸 Webview2 窗口死锁白屏
 #[tauri::command]
-fn open_sticky_note(app: AppHandle, task_id: String) -> bool {
+async fn open_sticky_note(app: AppHandle, task_id: String) -> bool {
     open_sticky_note_impl(&app, &task_id);
     true
 }
@@ -2251,12 +2276,12 @@ fn close_sticky_note(app: AppHandle, task_id: String) {
 }
 
 #[tauri::command]
-fn export_backup(app: AppHandle) {
+async fn export_backup(app: AppHandle) {
     export_backup_interactive(&app);
 }
 
 #[tauri::command]
-fn import_backup(app: AppHandle) {
+async fn import_backup(app: AppHandle) {
     import_backup_interactive(&app);
 }
 
@@ -2557,6 +2582,9 @@ fn main() {
             if let Some(hwnd) = window_hwnd(&bar) {
                 win_platform::set_window_tool_style(hwnd);
             }
+
+            // 预创建隐藏态桌面小挂件窗口，避免后续在同步命令或托盘菜单事件中动态创建触发 WebView2 死锁
+            let _ = ensure_hint_window(&handle);
 
             // 创建系统托盘图标与右键菜单
             let tray_icon = TauriImage::from_bytes(TRAY_ICON_PNG)?;
