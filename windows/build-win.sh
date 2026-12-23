@@ -20,10 +20,11 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 
-echo "==> [1/4] 校验前端 JS 语法..."
+echo "==> [1/4] 校验前端 JS 语法与本地页面渲染冒烟..."
 for js in tauri-bridge.js extras.js bar.js detail.js hint.js sticker.js; do
   node --check "$ROOT_DIR/src/renderer/$js"
 done
+node "$ROOT_DIR/tests/ui-smoke.js"
 
 echo "==> [2/4] 运行 Rust 核心单元测试..."
 (cd "$TAURI_DIR" && cargo test)

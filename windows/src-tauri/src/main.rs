@@ -112,6 +112,7 @@ struct AppState {
     ui: Mutex<UiRuntime>,
     tray: Mutex<Option<TrayIcon>>,
     updater: UpdateManager,
+    smoke: Mutex<std::collections::HashMap<String, (bool, String)>>,
 }
 
 #[derive(Serialize, Clone)]
@@ -2293,6 +2294,15 @@ fn detail_close(app: AppHandle, task_id: String) {
     }
 }
 
+#[tauri::command]
+fn smoke_report(app: AppHandle, key: String, ok: bool, detail: String) {
+    app.state::<AppState>()
+        .smoke
+        .lock()
+        .unwrap()
+        .insert(key, (ok, detail));
+}
+
 // MARK: - 后台线程：80ms 四边悬停轮询 + 穿透控制 & 5s 定时提醒
 
 fn start_background_workers(app: AppHandle) {
@@ -2436,17 +2446,301 @@ fn resolve_storage_dir() -> PathBuf {
     std::env::temp_dir().join("ClipLine")
 }
 
+// MARK: - Windows 真机 GUI + WebView2 自动冒烟自检（仅当设置 CLIPLINE_SMOKE_OUT 时启用）
+
+fn wait_smoke_report(
+    app: &AppHandle,
+    win: &WebviewWindow,
+    key: &str,
+    js_probe: &str,
+    timeout: Duration,
+) -> (bool, String) {
+    app.state::<AppState>().smoke.lock().unwrap().remove(key);
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        let _ = win.eval(js_probe);
+        thread::sleep(Duration::from_millis(320));
+        if let Some(res) = app.state::<AppState>().smoke.lock().unwrap().get(key).cloned() {
+            return res;
+        }
+    }
+    (false, format!("等待 {} DOM 探针回传超时", key))
+}
+
+fn run_smoke_suite(app: AppHandle, report_path: PathBuf, task_id: String, temp_dir: PathBuf) {
+    let mut results: Vec<serde_json::Value> = Vec::new();
+    let mut push_check = |name: &str, ok: bool, detail: String| {
+        results.push(serde_json::json!({
+            "name": name,
+            "ok": ok,
+            "detail": detail,
+        }));
+    };
+
+    // 1) 初始悬停无焦点显示：校验 bar 真实可见且 hint 隐藏
+    {
+        let a = app.clone();
+        let _ = app.run_on_main_thread(move || show_bar(&a, false));
+        thread::sleep(Duration::from_millis(500));
+        let bar_vis = app
+            .get_webview_window("bar")
+            .and_then(|w| window_hwnd(&w))
+            .map(win_platform::is_window_visible)
+            .unwrap_or(false);
+        let hint_vis = app
+            .get_webview_window("hint")
+            .and_then(|w| window_hwnd(&w))
+            .map(win_platform::is_window_visible)
+            .unwrap_or(false);
+        push_check(
+            "bar_hover_show",
+            bar_vis && !hint_vis,
+            format!("bar_visible={}, hint_visible={}", bar_vis, hint_vis),
+        );
+    }
+
+    // 2) 校验 bar WebView2 真实渲染了测试便签卡片
+    if let Some(bar) = app.get_webview_window("bar") {
+        let (ok, detail) = wait_smoke_report(
+            &app,
+            &bar,
+            "bar_dom",
+            r#"(() => {
+              if (!window.__TAURI__?.core?.invoke) return;
+              const cards = document.querySelectorAll('.card-wrap').length;
+              const hasText = document.body.innerText.includes('冒烟测试便签');
+              if (cards >= 1 && hasText) {
+                window.__TAURI__.core.invoke('smoke_report', {
+                  key: 'bar_dom',
+                  ok: true,
+                  detail: 'cards=' + cards + ', textMatched=true'
+                });
+              }
+            })();"#,
+            Duration::from_secs(10),
+        );
+        push_check("bar_dom_rendered", ok, detail);
+    } else {
+        push_check("bar_dom_rendered", false, "bar window missing".into());
+    }
+
+    // 3) 模拟鼠标离开自动隐藏：校验 bar 真实隐藏（捕获 tao VISIBLE 缓存 bug）且小挂件 hint 出现
+    {
+        let a = app.clone();
+        let _ = app.run_on_main_thread(move || hide_bar(&a, false));
+        thread::sleep(Duration::from_millis(500));
+        let bar_vis = app
+            .get_webview_window("bar")
+            .and_then(|w| window_hwnd(&w))
+            .map(win_platform::is_window_visible)
+            .unwrap_or(true);
+        let hint_vis = app
+            .get_webview_window("hint")
+            .and_then(|w| window_hwnd(&w))
+            .map(win_platform::is_window_visible)
+            .unwrap_or(false);
+        push_check(
+            "bar_hover_hide_and_hint_show",
+            !bar_vis && hint_vis,
+            format!("bar_visible={}, hint_visible={}", bar_vis, hint_vis),
+        );
+    }
+
+    // 4) 校验桌面小挂件 hint WebView2 渲染正常
+    if let Some(hint) = app.get_webview_window("hint") {
+        let (ok, detail) = wait_smoke_report(
+            &app,
+            &hint,
+            "hint_dom",
+            r#"(() => {
+              if (!window.__TAURI__?.core?.invoke) return;
+              const text = (document.body.innerText || '').trim();
+              if (document.body.children.length > 0 && text.includes('1')) {
+                window.__TAURI__.core.invoke('smoke_report', {
+                  key: 'hint_dom',
+                  ok: true,
+                  detail: 'badge=' + text
+                });
+              }
+            })();"#,
+            Duration::from_secs(6),
+        );
+        push_check("hint_dom_rendered", ok, detail);
+    } else {
+        push_check("hint_dom_rendered", false, "hint window missing".into());
+    }
+
+    // 5) 再次悬停唤出 bar：校验 bar 出现且 hint 彻底隐藏
+    {
+        let a = app.clone();
+        let _ = app.run_on_main_thread(move || show_bar(&a, false));
+        thread::sleep(Duration::from_millis(500));
+        let bar_vis = app
+            .get_webview_window("bar")
+            .and_then(|w| window_hwnd(&w))
+            .map(win_platform::is_window_visible)
+            .unwrap_or(false);
+        let hint_vis = app
+            .get_webview_window("hint")
+            .and_then(|w| window_hwnd(&w))
+            .map(win_platform::is_window_visible)
+            .unwrap_or(true);
+        push_check(
+            "bar_reshow_hides_hint",
+            bar_vis && !hint_vis,
+            format!("bar_visible={}, hint_visible={}", bar_vis, hint_vis),
+        );
+    }
+
+    // 6) 通过真实前端 IPC 点击路径打开独立详情窗（捕获 wry#583 同步命令建窗死锁白屏）
+    let detail_label = format!("detail-{}", task_id);
+    if let Some(bar) = app.get_webview_window("bar") {
+        let trigger_js = format!("window.clipline && window.clipline.openNoteWindow('{}');", task_id);
+        let _ = bar.eval(&trigger_js);
+    }
+    let mut detail_win = None;
+    let wait_start = Instant::now();
+    while wait_start.elapsed() < Duration::from_secs(10) {
+        if let Some(w) = app.get_webview_window(&detail_label) {
+            if window_hwnd(&w).map(win_platform::is_window_visible).unwrap_or(false) {
+                detail_win = Some(w);
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+
+    if let Some(dwin) = detail_win {
+        let (ok, detail) = wait_smoke_report(
+            &app,
+            &dwin,
+            "detail_dom",
+            r#"(() => {
+              if (!window.__TAURI__?.core?.invoke) return;
+              const titleEl = document.getElementById('detailTitle');
+              const steps = document.querySelectorAll('.checklist-step').length;
+              const links = document.querySelectorAll('.link-pill').length;
+              const footerBtns = Array.from(document.querySelectorAll('.detail-footer button'));
+              const maxBtnH = footerBtns.reduce((m, b) => Math.max(m, Math.round(b.getBoundingClientRect().height)), 0);
+              const bg = getComputedStyle(document.body).backgroundColor;
+              if (titleEl && titleEl.value === '冒烟测试便签' && steps === 4) {
+                const ok = links >= 1 && maxBtnH > 0 && maxBtnH <= 38 && bg !== 'rgb(255, 255, 255)';
+                window.__TAURI__.core.invoke('smoke_report', {
+                  key: 'detail_dom',
+                  ok,
+                  detail: 'title=' + titleEl.value + ', steps=' + steps + ', links=' + links + ', maxBtnH=' + maxBtnH + ', bg=' + bg
+                });
+              }
+            })();"#,
+            Duration::from_secs(10),
+        );
+        push_check("detail_open_and_dom", ok, detail);
+
+        // 7) 通过详情窗前端 IPC 打开「撕下贴桌面」贴纸窗，校验渲染完整且不越界裁切
+        let sticker_label = format!("sticker-{}", task_id);
+        let _ = dwin.eval(&format!(
+            "window.clipline && window.clipline.openStickyNote('{}');",
+            task_id
+        ));
+        let mut sticker_win = None;
+        let sw_start = Instant::now();
+        while sw_start.elapsed() < Duration::from_secs(10) {
+            if let Some(w) = app.get_webview_window(&sticker_label) {
+                if window_hwnd(&w).map(win_platform::is_window_visible).unwrap_or(false) {
+                    sticker_win = Some(w);
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        if let Some(swin) = sticker_win {
+            let dm = resolve_target_display(&app);
+            let bounds_ok = match (swin.outer_position(), swin.outer_size()) {
+                (Ok(pos), Ok(size)) => {
+                    let b = dm.phys_bounds;
+                    let in_x = pos.x >= b.x - 4 && pos.x + size.width as i32 <= b.x + b.width + 4;
+                    let in_y = pos.y >= b.y - 4 && pos.y + size.height as i32 <= b.y + b.height + 4;
+                    (in_x && in_y, format!("pos=({},{}), size={}x{}, screen={}x{}", pos.x, pos.y, size.width, size.height, b.width, b.height))
+                }
+                _ => (false, "failed to read sticker bounds".into()),
+            };
+            push_check("sticker_bounds_on_screen", bounds_ok.0, bounds_ok.1);
+
+            let (s_ok, s_detail) = wait_smoke_report(
+                &app,
+                &swin,
+                "sticker_dom",
+                r#"(() => {
+                  if (!window.__TAURI__?.core?.invoke) return;
+                  const title = (document.querySelector('.sticker-title')?.textContent || '').trim();
+                  const steps = document.querySelectorAll('.card-check-row').length;
+                  if (title.includes('冒烟测试便签') && steps === 4) {
+                    window.__TAURI__.core.invoke('smoke_report', {
+                      key: 'sticker_dom',
+                      ok: true,
+                      detail: 'title=' + title + ', steps=' + steps
+                    });
+                  }
+                })();"#,
+                Duration::from_secs(10),
+            );
+            push_check("sticker_open_and_dom", s_ok, s_detail);
+        } else {
+            push_check("sticker_open_and_dom", false, "sticker window did not open/become visible".into());
+        }
+    } else {
+        push_check("detail_open_and_dom", false, "detail window did not open/become visible (possible wry#583 deadlock)".into());
+    }
+
+    // 若外部 CI 提供了截屏握手文件，保持三窗同框等待 PowerShell 截屏完成
+    if let Ok(ready_file) = std::env::var("CLIPLINE_SMOKE_READY_FILE") {
+        let _ = fs::write(&ready_file, "ready");
+        if let Ok(done_file) = std::env::var("CLIPLINE_SMOKE_DONE_FILE") {
+            let wait_shot = Instant::now();
+            while wait_shot.elapsed() < Duration::from_secs(8) {
+                if Path::new(&done_file).exists() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
+        } else {
+            thread::sleep(Duration::from_secs(2));
+        }
+    }
+
+    let all_passed = results.iter().all(|r| r["ok"].as_bool() == Some(true));
+    let report = serde_json::json!({
+        "allPassed": all_passed,
+        "checks": results,
+    });
+    if let Some(parent) = report_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&report_path, serde_json::to_string_pretty(&report).unwrap_or_default());
+    let _ = fs::remove_dir_all(&temp_dir);
+    app.exit(if all_passed { 0 } else { 1 });
+}
+
 fn main() {
-    if !win_platform::acquire_single_instance_lock() {
+    let smoke_out = std::env::var("CLIPLINE_SMOKE_OUT").ok().filter(|s| !s.trim().is_empty());
+    let is_smoke = smoke_out.is_some();
+
+    if !is_smoke && !win_platform::acquire_single_instance_lock() {
         return;
     }
 
-    let storage_dir = resolve_storage_dir();
+    let storage_dir = if is_smoke {
+        std::env::temp_dir().join(format!("ClipLine-smoke-{}", std::process::id()))
+    } else {
+        resolve_storage_dir()
+    };
+    let smoke_temp_dir = storage_dir.clone();
     let app_state = AppState {
         store: Mutex::new(TaskStore::new(storage_dir)),
         ui: Mutex::new(UiRuntime::default()),
         tray: Mutex::new(None),
         updater: UpdateManager::default(),
+        smoke: Mutex::new(std::collections::HashMap::new()),
     };
 
     tauri::Builder::default()
@@ -2556,11 +2850,12 @@ fn main() {
             detail_set_floating,
             detail_minimize,
             detail_close,
+            smoke_report,
         ])
         .on_menu_event(|app, event| {
             handle_menu_event(app, event.id().as_ref());
         })
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle().clone();
 
             // 创建主悬浮便签栏窗口（透明无边框置顶，支持四边停靠）
@@ -2624,6 +2919,43 @@ fn main() {
                 .clone();
             apply_global_hotkey(&handle, &initial_hotkey);
 
+            if let Some(out_path) = smoke_out.clone() {
+                // 冒烟测试模式：写入一条含正文链接与 4 个子步骤的演示便签，启动全链路自检线程
+                let seeded_id = {
+                    let state = handle.state::<AppState>();
+                    let mut store = state.store.lock().unwrap();
+                    store.set_pinned(false);
+                    store.set_show_desktop_hint(true);
+                    let steps = ["设计评审", "开发", "联调", "代码评审"]
+                        .iter()
+                        .map(|t| RawChecklistItem {
+                            id: None,
+                            text: Some((*t).to_string()),
+                            is_done: Some(false),
+                            progress: Some(0.0),
+                        })
+                        .collect();
+                    store
+                        .add_task(
+                            "冒烟测试便签",
+                            "校验正文与外链 https://example.com/demo",
+                            None,
+                            "medium",
+                            steps,
+                            None,
+                            None,
+                            None,
+                        )
+                        .map(|it| it.id)
+                        .unwrap_or_default()
+                };
+                broadcast_state(&handle);
+                let h = handle.clone();
+                let td = smoke_temp_dir.clone();
+                thread::spawn(move || run_smoke_suite(h, PathBuf::from(out_path), seeded_id, td));
+                return Ok(());
+            }
+
             // 首次启动展示 3 秒后自动隐藏（若未钉住）
             show_bar(&handle, false);
             if !handle.state::<AppState>().store.lock().unwrap().settings.is_pinned {
@@ -2644,4 +2976,71 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod windows_guardrails {
+    /// 防止在同步 #[tauri::command] 内建窗或开原生文件弹窗导致 Windows WebView2 死锁白屏（wry#583）
+    #[test]
+    fn test_window_and_dialog_commands_must_be_async() {
+        let src = include_str!("main.rs");
+        let prod_src = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let dangerous = [
+            "open_note_window_impl",
+            "open_sticky_note_impl",
+            "WebviewWindowBuilder::new",
+            "rfd::FileDialog",
+            "export_backup_interactive",
+            "import_backup_interactive",
+        ];
+        let mut rest = prod_src;
+        while let Some(pos) = rest.find("\n#[tauri::command]\n") {
+            rest = &rest[pos + "\n#[tauri::command]\n".len()..];
+            let trimmed = rest.trim_start();
+            // 仅截取到当前顶层函数结束符 `\n}`，避免末条命令误扫到后续 main() 源码
+            let fn_end = trimmed.find("\n}\n").map(|i| i + 2).unwrap_or(trimmed.len());
+            let block = &trimmed[..fn_end];
+            let first_line = block.lines().next().unwrap_or("");
+            for pat in dangerous {
+                if block.contains(pat) {
+                    assert!(
+                        first_line.trim_start().starts_with("async fn "),
+                        "Tauri 命令 `{}` 调用了 `{}`，必须声明为 `async fn` 避免 Windows WebView2 死锁！",
+                        first_line,
+                        pat
+                    );
+                }
+            }
+        }
+    }
+
+    /// 防止仅调 tao bar.hide()/win.hide() 而遗漏 Win32 SW_HIDE 导致悬停唤出后无法隐藏
+    #[test]
+    fn test_hide_bar_and_hint_use_native_sw_hide() {
+        let src = include_str!("main.rs");
+        for fn_sig in ["fn hide_bar(", "fn sync_hint_visibility("] {
+            let start = src.find(fn_sig).expect(fn_sig);
+            let end = src[start + fn_sig.len()..]
+                .find("\nfn ")
+                .map(|i| start + fn_sig.len() + i)
+                .unwrap_or(src.len());
+            let body = &src[start..end];
+            assert!(
+                body.contains("win_platform::hide_window("),
+                "{} 必须调用 win_platform::hide_window 以绕过 tao VISIBLE 缓存",
+                fn_sig
+            );
+        }
+    }
+
+    /// 确保隐藏态桌面小挂件窗口在 setup 阶段预创建，避免运行期在同步事件中动态建窗
+    #[test]
+    fn test_hint_window_precreated_in_setup() {
+        let src = include_str!("main.rs");
+        let setup_start = src.find(".setup(move |app|").expect("setup hook");
+        assert!(
+            src[setup_start..].contains("ensure_hint_window(&handle)"),
+            "必须在 setup 钩子内预创建 hint 窗口"
+        );
+    }
 }

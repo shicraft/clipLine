@@ -38,11 +38,11 @@ mod imp {
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetWindowLongW, MessageBoxW, SetWindowLongW, SetWindowPos, ShowWindow,
-        GWL_EXSTYLE, HWND_TOPMOST, IDCANCEL, IDNO, IDYES, MB_ICONINFORMATION, MB_ICONWARNING,
-        MB_OK, MB_TOPMOST, MB_YESNO, MB_YESNOCANCEL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-        WS_EX_TRANSPARENT,
+        GetCursorPos, GetWindowLongW, IsWindowVisible, MessageBoxW, SetWindowLongW, SetWindowPos,
+        ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, IDCANCEL, IDNO, IDYES, MB_ICONINFORMATION,
+        MB_ICONWARNING, MB_OK, MB_TOPMOST, MB_YESNO, MB_YESNOCANCEL, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_LAYERED,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
 
     const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -166,6 +166,12 @@ mod imp {
         unsafe {
             ShowWindow(hwnd, SW_HIDE);
         }
+    }
+
+    // 查询 Win32 原生窗口真实可见态（用于 Windows 真机冒烟测试验证显示/隐藏结果）
+    pub fn is_window_visible(hwnd_raw: isize) -> bool {
+        let hwnd = hwnd_raw as HWND;
+        unsafe { IsWindowVisible(hwnd) != 0 }
     }
 
     pub fn set_window_tool_style(hwnd_raw: isize) {
@@ -515,6 +521,9 @@ mod imp {
     }
     pub fn set_window_bounds_topmost(_hwnd: isize, _r: Rect, _show_no_activate: bool) {}
     pub fn hide_window(_hwnd: isize) {}
+    pub fn is_window_visible(_hwnd: isize) -> bool {
+        false
+    }
     pub fn set_window_tool_style(_hwnd: isize) {}
     pub fn set_window_click_through(_hwnd: isize, _ignore: bool) {}
     pub fn is_launch_at_login_enabled() -> bool {
